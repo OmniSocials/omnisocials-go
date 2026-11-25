@@ -216,11 +216,51 @@ type InboxReplyParams struct {
 	// waiting) and Remaining. Saves the extra call when working through the
 	// inbox.
 	IncludeNext bool `json:"include_next,omitempty"`
+	// MentionAuthor, Facebook comment replies only: when true, OmniSocials
+	// puts the tag @[<commenter id>] before Text, so the reply starts with
+	// the commenter's name as a clickable link and Facebook notifies them.
+	// Do not write the name or @[id] in Text yourself. Only on comments on
+	// the Facebook Page's own posts; any other conversation (other
+	// platforms, Facebook DMs and mention conversations, a comment with no
+	// Facebook user id) returns a 400 *APIError with Code
+	// "mention_not_supported" and nothing is sent. The response then
+	// carries Mention.
+	MentionAuthor bool `json:"mention_author,omitempty"`
+}
+
+// Values of InboxReplyMention.Status.
+const (
+	// MentionTagged: Facebook shows the name as a clickable tag and notifies
+	// the person.
+	MentionTagged = "tagged"
+	// MentionPlainName: Facebook did not accept the tag; OmniSocials edited
+	// the reply so it starts with "@Name" as plain text (no link, no
+	// notification).
+	MentionPlainName = "plain_name"
+	// MentionFailed: Facebook did not accept the tag and the edit failed; the
+	// reply can show the raw @[id] text. Delete it (Inbox.DeleteMessage with
+	// Data.ID) and send it again without MentionAuthor.
+	MentionFailed = "failed"
+	// MentionUnverified: the reply was posted, but OmniSocials could not read
+	// it back from Facebook to check the tag.
+	MentionUnverified = "unverified"
+)
+
+// InboxReplyMention is the result of InboxReplyParams.MentionAuthor.
+type InboxReplyMention struct {
+	// Status is MentionTagged, MentionPlainName, MentionFailed or
+	// MentionUnverified.
+	Status string `json:"status"`
+	// Name is the commenter's name.
+	Name string `json:"name"`
+	// Message is one sentence that explains the status.
+	Message string `json:"message"`
 }
 
 // InboxReplyResponse is the Inbox.Reply response: the created outbound
 // message under Data, plus Next and Remaining when
-// InboxReplyParams.IncludeNext was set.
+// InboxReplyParams.IncludeNext was set, and Mention when
+// InboxReplyParams.MentionAuthor was set.
 type InboxReplyResponse struct {
 	Data    InboxMessage `json:"data"`
 	Message string       `json:"message,omitempty"`
@@ -230,6 +270,9 @@ type InboxReplyResponse struct {
 	// Remaining is only set when IncludeNext was true: unanswered items still
 	// waiting after Next (capped at 500).
 	Remaining *int `json:"remaining,omitempty"`
+	// Mention is only set when MentionAuthor was true: whether Facebook made
+	// the commenter's name a clickable tag.
+	Mention *InboxReplyMention `json:"mention,omitempty"`
 }
 
 // ListConversations calls `GET /inbox/conversations`: social inbox
@@ -343,6 +386,14 @@ func (s *InboxService) MarkRead(ctx context.Context, conversationID string) (*In
 // answer, the same object Next returns in Data, using its default queue order
 // and filters; nil when nothing is waiting) and Remaining in the response.
 // Saves the extra call when working through the inbox.
+//
+// Facebook comment replies: set MentionAuthor to tag the commenter.
+// OmniSocials puts @[<commenter id>] before the text, so the reply starts
+// with their name as a clickable link and Facebook notifies them; do not
+// write the name yourself. The response then carries Mention (Status
+// MentionTagged, MentionPlainName, MentionFailed or MentionUnverified). Any
+// other conversation returns a 400 *APIError with Code
+// "mention_not_supported" and nothing is sent.
 func (s *InboxService) Reply(ctx context.Context, conversationID string, params *InboxReplyParams) (*InboxReplyResponse, error) {
 	var out InboxReplyResponse
 	if err := s.client.post(ctx, "/inbox/conversations/"+url.PathEscape(conversationID)+"/reply", jsonBody(params), &out); err != nil {

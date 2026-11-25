@@ -1078,6 +1078,19 @@ for err == nil && next.Data != nil {
 }
 ```
 
+**Tag the commenter on Facebook.** On a Facebook comment, pass `MentionAuthor` to `reply` and OmniSocials puts the tag `@[<commenter id>]` before your text: the reply starts with the commenter's name as a clickable link, and Facebook notifies them. Do not write the name or `@[id]` yourself. The answer then carries `mention` with `Mention.Status`: `tagged` (clickable tag), `plain_name` (Facebook did not accept the tag; the reply was edited to start with "@Name" as plain text), `failed` (the reply can show the raw `@[id]` text: delete it with `DeleteMessage` with `Data.ID` and send it again without the option) or `unverified` (posted, but not checked). Only comments on the Facebook Page's own posts; any other conversation answers 400 `mention_not_supported` and nothing is sent.
+
+```go
+res, err := client.Inbox.Reply(ctx, conversationID, &omnisocials.InboxReplyParams{
+	Text:          "Thanks, we ship to Belgium too!",
+	MessageID:     messageID,
+	MentionAuthor: true, // Facebook comments only; do not write the name yourself
+})
+if err == nil && res.Mention != nil && res.Mention.Status != omnisocials.MentionTagged {
+	log.Println(res.Mention.Message)
+}
+```
+
 **X (Twitter) DM credits.** X DMs are supported once a workspace opts in (dashboard-only). Replying on an X conversation costs **2 prepaid credits** per send (X's per-request fee), debited before the send and auto-refunded if it fails. `Reply` returns two X-specific 402 codes, neither of which is one of the SDK's typed error subclasses — match them against the base `*APIError`:
 
 ```go

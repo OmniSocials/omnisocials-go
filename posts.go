@@ -164,12 +164,26 @@ type PostUpdateParams struct {
 	Channels []string `json:"channels,omitempty"`
 	// MediaIDs / MediaURLs: same shapes as PostCreateParams, including
 	// MediaIDEntry / MediaURLEntry values for per-media alt text.
-	MediaIDs      any       `json:"media_ids,omitempty"`
-	MediaURLs     any       `json:"media_urls,omitempty"`
-	Type          string    `json:"type,omitempty"`
-	LocationID    string    `json:"location_id,omitempty"`
-	Collaborators []string  `json:"collaborators,omitempty"`
-	UserTags      []UserTag `json:"user_tags,omitempty"`
+	MediaIDs  any    `json:"media_ids,omitempty"`
+	MediaURLs any    `json:"media_urls,omitempty"`
+	Type      string `json:"type,omitempty"`
+	// LinkURL is the link card (LinkedIn / Facebook text posts), as on
+	// create: leave nil to keep the card, set an http(s) URL string to set
+	// it (the same URL as stored keeps the stored title, description and
+	// thumbnail; another URL starts a new card with only this request's
+	// link fields), or set omnisocials.Null (or "") to remove the card.
+	LinkURL any `json:"link_url,omitempty"`
+	// LinkTitle, LinkDescription and LinkThumbnailURL: leave nil to keep,
+	// set a string to set, omnisocials.Null (or "") to clear. Without
+	// LinkURL they change the stored card (a post without a card answers
+	// 400). LinkThumbnailURL must be http(s): unlike create, which drops a
+	// bad thumbnail, an update answers 400.
+	LinkTitle        any       `json:"link_title,omitempty"`
+	LinkDescription  any       `json:"link_description,omitempty"`
+	LinkThumbnailURL any       `json:"link_thumbnail_url,omitempty"`
+	LocationID       string    `json:"location_id,omitempty"`
+	Collaborators    []string  `json:"collaborators,omitempty"`
+	UserTags         []UserTag `json:"user_tags,omitempty"`
 	// VideoCover replaces the stored video cover wholesale (same shape as
 	// PostCreateParams.VideoCover).
 	VideoCover map[string]any `json:"video_cover,omitempty"`
@@ -584,6 +598,10 @@ func (s *PostsService) RecentPlatform(ctx context.Context, params *RecentPlatfor
 // shows uncropped (Action "cropped", "kept" or "crop_failed");
 // PostCreateParams.MediaFit steers it per channel.
 //
+// A top-level body field the endpoint does not read is no error, but
+// Warnings then starts with a PostWarning with Code "ignored_fields" whose
+// Fields lists them (e.g. ["platforms"]); nothing under them was saved.
+//
 // A media id that is still processing (a large video is checked and
 // converted after upload) returns a 409 *APIError with Code
 // "media_processing" and nothing is created: wait until Media.Get says
@@ -616,7 +634,8 @@ func (s *PostsService) CreateAndPublish(ctx context.Context, params *PostCreateP
 // text/link of a scheduled X link post. Like Create, the response's Warnings
 // field can carry "image_fit" entries when the update changes the images or
 // MediaFit (MediaFit alone re-decides the stored images; "keep" gives the
-// original back).
+// original back), and an "ignored_fields" entry first when the body has
+// top-level fields the update does not read (listed in Fields).
 //
 // 409 answers, where nothing is changed: "post_publishing" while the post
 // is publishing (status "posting") or a retry publishes one of its channels

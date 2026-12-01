@@ -23,29 +23,38 @@ type ItemResponse[T any] struct {
 	Data    T      `json:"data"`
 	Message string `json:"message,omitempty"`
 	// Warnings are non-blocking notices, present only on post create and
-	// update responses that trigger one (x_url_post_credits — X's link-post
-	// fee passed through as prepaid credits — or image_fit — a feed image
-	// cropped or kept for a channel). Nil otherwise.
+	// update responses that trigger one (ignored_fields: top-level body
+	// fields the endpoint did not read; x_url_post_credits: X's link-post
+	// fee passed through as prepaid credits; image_fit: a feed image cropped
+	// or kept for a channel). Nil otherwise.
 	Warnings []PostWarning `json:"warnings,omitempty"`
 }
 
 // PostWarning is one entry of the optional top-level `warnings` array on post
-// create and update responses. Two codes. "x_url_post_credits": X bills API
-// posts whose text contains a URL at a premium, and OmniSocials passes that
-// through as prepaid credits (20 credits per URL-containing tweet; threads
-// billed per part with a link). Debiting starts at EnforceFrom (2026-08-14);
-// if the company balance can't cover it at publish time, only the X target
-// fails and can be retried after topping up in the dashboard (Settings ->
-// Organisation -> Billing -> Credits). Posts without links stay free.
+// create and update responses. Three codes. "ignored_fields" (first in the
+// array when present): top-level body fields the endpoint does not read,
+// listed in Fields; nothing under them was saved (channel options go at the
+// top level, `"linkedin": {"first_comment": ...}`, not under "platforms").
+// "x_url_post_credits": X bills API posts whose text contains a URL at a
+// premium, and OmniSocials passes that through as prepaid credits (20
+// credits per URL-containing tweet; threads billed per part with a link).
+// Debiting starts at EnforceFrom (2026-08-14); if the company balance can't
+// cover it at publish time, only the X target fails and can be retried
+// after topping up in the dashboard (Settings -> Organisation -> Billing ->
+// Credits). Posts without links stay free.
 // "image_fit": a feed image whose ratio is outside what a channel shows
 // uncropped; Action says what was done for that channel (see
 // PostCreateParams.MediaFit), with Platform, MediaURL, Ratio, Target and
 // CropURL.
 type PostWarning struct {
-	// Code is the warning identifier: "x_url_post_credits" or "image_fit".
+	// Code is the warning identifier: "ignored_fields",
+	// "x_url_post_credits" or "image_fit".
 	Code string `json:"code"`
 	// Message is a human-readable explanation.
 	Message string `json:"message"`
+	// Fields are the top-level body fields the endpoint did not read, e.g.
+	// ["platforms"] (ignored_fields; at most 20, each cut to 64 characters).
+	Fields []string `json:"fields,omitempty"`
 	// CreditsRequired is the credits this post will use when it publishes.
 	CreditsRequired int `json:"credits_required,omitempty"`
 	// CreditsBalance is the company's current credit balance (nil if
@@ -441,8 +450,14 @@ type AutomationTrigger struct {
 	// (every post). Nil when Kinds has no "comment".
 	Scope    *string  `json:"scope,omitempty"`
 	Keywords []string `json:"keywords"`
-	// Match is "word" (whole word), "contains" (anywhere in the text) or
-	// "any" (every message, no keywords needed).
+	// Match is how the keywords match. "word" (default): the keyword as a
+	// whole word, in the forms people write it:
+	// capitals, accents and fancy letters, longer letter runs ("guideee"), one common ending (-s, and -es, -ies, -ie, -y, -ey, -je,
+	// -jes, -tje, -tjes when 4 or more letters stay) and the singular of a
+	// plural keyword (LINKS catches "link"; NEWS does not catch "new").
+	// Never part of another word ("linkedin" does not match "link"), no
+	// typos. "contains" = anywhere in the text, "any" = every message, no
+	// keywords needed.
 	Match string `json:"match"`
 }
 
@@ -457,13 +472,70 @@ type AutomationTriggerInput struct {
 	Scope string `json:"scope,omitempty"`
 	// Keywords: up to 20, 60 characters each. Required unless Match is "any".
 	Keywords []string `json:"keywords,omitempty"`
-	// Match defaults to "word".
+	// Match defaults to "word". "word" (default): the keyword as a whole
+	// word, in the forms people write it:
+	// capitals, accents and fancy letters, longer letter runs ("guideee"), one common ending (-s, and -es, -ies, -ie, -y, -ey, -je,
+	// -jes, -tje, -tjes when 4 or more letters stay) and the singular of a
+	// plural keyword (LINKS catches "link"; NEWS does not catch "new").
+	// Never part of another word ("linkedin" does not match "link"), no
+	// typos. "contains" = anywhere in the text, "any" = every message, no
+	// keywords needed.
 	Match string `json:"match,omitempty"`
 }
 
-// AutomationDM is the DM an automation sends (Text max 1000 characters).
+// AutomationDM is the DM an automation sends: Text (max 1000 characters,
+// 640 with a Button) and the optional link Button under it.
+//
+// Button (Instagram and Facebook) is a link button: Title 1 to 20
+// characters, URL a web address that starts with https://, max 900
+// characters (an http:// address is a 400 validation_error; a response
+// carries the parsed address, so a space becomes %20). Instagram shows it on every answer (the private reply to
+// a comment, a DM answer, the link after Follow first or after the tap step
+// of a follow-up). Facebook shows it on a DM answer in Messenger; a Facebook
+// comment answer (the private reply) has no button, so the address goes on
+// its own line under the text there, and that one is not counted. A tap
+// opens a short link on OmniSocials that counts the tap and forwards to URL
+// (Stats.Linked and Stats.Clicked, AutomationEvent.ClickedAt). The short
+// link works for 60 days after the DM and while the organisation has a
+// plan (then it answers 404), and a link checker or a HEAD request never
+// counts. The follow-up's button is counted the same way when its URL
+// starts with https://. A link written in Text itself is never rewritten or
+// counted. X has no buttons in DMs: a Button on an X
+// automation is a 400 dm_button_not_supported (put the link in Text);
+// RemoveButton is fine there. A Text over 640 characters with a Button is a
+// 400 validation_error.
+//
+// In a response Button is nil when there is none (always nil on X). On
+// Automations.Update a nil Button keeps the stored one, a new Button
+// replaces it (send Title and URL together) and RemoveButton removes it.
+// Button and RemoveButton are for Automations.Create and
+// Automations.Update only: CommentDMAutomationInput on a post does not take
+// them (the server drops a button there).
 type AutomationDM struct {
-	Text string `json:"text"`
+	Text   string              `json:"text"`
+	Button *AutomationDMButton `json:"button,omitempty"`
+	// RemoveButton sends "button": null, which removes the stored button on
+	// Automations.Update (a nil Button is left out and keeps it). It is
+	// ignored when Button is set and never filled from a response.
+	RemoveButton bool `json:"-"`
+}
+
+// AutomationDMButton is the link button under the DM (AutomationDM.Button):
+// the same shape as FollowUpButton, but its URL must start with https://
+// and holds at most 900 characters.
+type AutomationDMButton = FollowUpButton
+
+// MarshalJSON sends "button": null when RemoveButton is set and Button is
+// nil; otherwise the plain fields.
+func (d AutomationDM) MarshalJSON() ([]byte, error) {
+	type plain AutomationDM
+	if !d.RemoveButton || d.Button != nil {
+		return json.Marshal(plain(d))
+	}
+	return json.Marshal(struct {
+		plain
+		Button json.RawMessage `json:"button"`
+	}{plain(d), Null})
 }
 
 // AutomationPublicReply is the optional public reply under the comment
@@ -506,7 +578,12 @@ type AutomationFollowGate struct {
 
 // FollowUpButton is the optional link button under a follow-up: Title (1 to
 // 20 characters) and URL (a web address that starts with https:// or
-// http://, max 2000 characters).
+// http://, max 2000 characters). With an https:// URL a tap opens a short
+// link on OmniSocials that counts the tap and forwards to URL
+// (Stats.FollowUpClicks, AutomationEventFollowUp.ClickedAt); an http:// URL
+// goes out as it is and is not counted. AutomationDMButton, the button
+// under the DM, has the same shape but takes an https:// URL of at most 900
+// characters only.
 type FollowUpButton struct {
 	Title string `json:"title"`
 	URL   string `json:"url"`
@@ -603,7 +680,11 @@ type AutomationLimits struct {
 // AutomationStats are the counters of an Automation. Followed counts the
 // people who followed after the Follow first ask, then got the link;
 // FollowUpsSent the follow-ups that went out and FollowUpsSkipped the ones
-// kept back (see AutomationEventFollowUp.Reason).
+// kept back (see AutomationEventFollowUp.Reason). Linked counts the answers
+// sent with a counted link button (AutomationDM.Button), Clicked those
+// buttons tapped (the first tap per answer), FollowUpClicks the follow-up
+// link buttons tapped (the first tap per follow-up) and Answered the people
+// who wrote back within 7 days of the answer.
 type AutomationStats struct {
 	Matched          int     `json:"matched"`
 	Sent             int     `json:"sent"`
@@ -612,6 +693,10 @@ type AutomationStats struct {
 	Followed         int     `json:"followed"`
 	FollowUpsSent    int     `json:"follow_ups_sent"`
 	FollowUpsSkipped int     `json:"follow_ups_skipped"`
+	Linked           int     `json:"linked"`
+	Clicked          int     `json:"clicked"`
+	FollowUpClicks   int     `json:"follow_up_clicks"`
+	Answered         int     `json:"answered"`
 	LastEventAt      *string `json:"last_event_at,omitempty"`
 }
 
@@ -745,9 +830,31 @@ type AutomationEvent struct {
 	FollowGate *AutomationEventFollowGate `json:"follow_gate,omitempty"`
 	// FollowUp is where the follow-up of this answer is; nil when it has
 	// none.
-	FollowUp  *AutomationEventFollowUp `json:"follow_up,omitempty"`
-	CreatedAt string                   `json:"created_at,omitempty"`
-	SentAt    *string                  `json:"sent_at,omitempty"`
+	FollowUp *AutomationEventFollowUp `json:"follow_up,omitempty"`
+	// Linked is true when the answer carried a link button that counts
+	// taps (AutomationDM.Button).
+	Linked bool `json:"linked"`
+	// ClickedAt is the first tap on the DM's link button (ISO 8601); nil
+	// when not tapped.
+	ClickedAt *string `json:"clicked_at,omitempty"`
+	// RepliedAt is when the person wrote back, within 7 days of the answer
+	// (the first time only); nil when they did not.
+	RepliedAt *string `json:"replied_at,omitempty"`
+	// Match is set when the comment or message matched a keyword in another
+	// form (keyword "link" written as "LINKS"); nil when it matched as
+	// written.
+	Match     *AutomationEventMatch `json:"match,omitempty"`
+	CreatedAt string                `json:"created_at,omitempty"`
+	SentAt    *string               `json:"sent_at,omitempty"`
+}
+
+// AutomationEventMatch is AutomationEvent.Match: the Keyword that matched
+// and the Word as the person wrote it. Word is nil on a "dm" or
+// "story_reply" event when the key lacks the inbox:read scope (the same
+// rule as TriggerText).
+type AutomationEventMatch struct {
+	Keyword string  `json:"keyword"`
+	Word    *string `json:"word,omitempty"`
 }
 
 // AutomationEventFollowUp is AutomationEvent.FollowUp.
@@ -773,6 +880,9 @@ type AutomationEventFollowUp struct {
 	// "failed".
 	ReasonLabel       *string `json:"reason_label,omitempty"`
 	PlatformMessageID *string `json:"platform_message_id,omitempty"`
+	// ClickedAt is the first tap on the follow-up's link button (ISO 8601);
+	// nil when not tapped.
+	ClickedAt *string `json:"clicked_at,omitempty"`
 }
 
 // AutomationEventFollowGate is AutomationEvent.FollowGate.
@@ -801,7 +911,10 @@ type AutomationEventFollowGate struct {
 // AutomationEventsResponse is the Automations.ListEvents response. Note the
 // shape is not the plain list envelope: next to Data it carries Counts, the
 // number of events per outcome (e.g. {"sent": 12, "skipped": 3}; an outcome
-// with no events is left out), and Pagination.
+// with no events is left out), and Pagination. Counts also carries
+// "clicked" (people who tapped the DM's link button) and "answered" (people
+// who wrote back within 7 days), counted over all events of the automation;
+// they overlap the outcome counts, so do not add them up.
 type AutomationEventsResponse struct {
 	Data       []AutomationEvent `json:"data"`
 	Counts     map[string]int    `json:"counts"`
@@ -890,12 +1003,199 @@ type AutomationListParams struct {
 // AutomationEventListParams filters Automations.ListEvents.
 type AutomationEventListParams struct {
 	// Outcome is "sent", "skipped", "failed", "pending", "queued",
-	// "opted_out" or "waiting".
+	// "opted_out", "waiting" or "not_sent" ("skipped" and "failed"
+	// together: the people who got no DM).
 	Outcome string
+	// Filter is "clicked" (people who tapped the DM's link button) or
+	// "answered" (people who wrote back within 7 days of the answer). It
+	// combines with Outcome, Limit and Offset; another value is ignored.
+	Filter string
 	// Limit is 1 to 100 (default 25).
 	Limit int
 	// Offset is the number of events to skip.
 	Offset int
+}
+
+// AutomationResultsParams sets the window of Automations.Results.
+type AutomationResultsParams struct {
+	// Period is "7d", "30d" (default) or "all" (since the automation was
+	// made). Another value is a 400 validation_error.
+	Period string
+	// TimeZone is an IANA name such as "Europe/Amsterdam" (default UTC):
+	// the days of Series are counted in it. An unknown zone falls back to
+	// UTC; AutomationResults.TimeZone says which one was used.
+	TimeZone string
+}
+
+// AutomationResults is the Automations.Results answer: what an automation
+// did in a period.
+type AutomationResults struct {
+	// Period is "7d", "30d" or "all".
+	Period string `json:"period"`
+	// From is the start (ISO 8601): now minus 7 or 30 days, or the
+	// automation's creation for "all".
+	From string `json:"from"`
+	// To is now (ISO 8601).
+	To string `json:"to"`
+	// Unit is "day", or "week" for "all" (each bucket starts on a Monday).
+	Unit string `json:"unit"`
+	// TimeZone is the zone the days were counted in.
+	TimeZone string `json:"time_zone"`
+	// Steps counts the events created in the period, step by step.
+	Steps AutomationResultSteps `json:"steps"`
+	// Comments is the number of comments on the automation's posts in the
+	// period (from the inbox; for scope "any" every comment on the
+	// account); nil without a comment trigger.
+	Comments *int `json:"comments"`
+	// NotSent says why people got no DM, most first.
+	NotSent []AutomationNotSent `json:"not_sent"`
+	// Series has one count per step per day (per week from Monday for
+	// "all"); every day of the period is present.
+	Series []AutomationSeriesPoint `json:"series"`
+	// Posts are the posts that went live through OmniSocials on the
+	// automation's channel in the period, oldest first, at most 9 (an
+	// automation on one post lists that post only). Empty on X and for an
+	// automation without a comment trigger. Compare a post's Day with
+	// Series to see which post brought the comments.
+	Posts []AutomationResultPost `json:"posts"`
+}
+
+// AutomationResultPost is one entry of AutomationResults.Posts.
+type AutomationResultPost struct {
+	// PostID is the OmniSocials post id.
+	PostID string `json:"post_id"`
+	// Day is the day it went live ("YYYY-MM-DD"), in
+	// AutomationResults.TimeZone.
+	Day string `json:"day"`
+	// Platform is "instagram" or "facebook".
+	Platform string `json:"platform"`
+	// Kind is the post type ("post", "reel", "story", "carousel" and so on).
+	Kind string `json:"kind"`
+	// Title is the first line of the caption (80 characters); empty when
+	// there is none.
+	Title string `json:"title"`
+	// Thumbnail is the first picture of the post, or the still of its first
+	// video; nil when there is none.
+	Thumbnail *string `json:"thumbnail"`
+}
+
+// AutomationResultSteps is AutomationResults.Steps.
+type AutomationResultSteps struct {
+	// Commented is every matched comment or message (not a STOP message).
+	Commented int `json:"commented"`
+	// GotDM is the first answer that went out (sent, or waiting for a tap).
+	GotDM int `json:"got_dm"`
+	// Tapped is the people who tapped the Follow first or tap step button.
+	Tapped int `json:"tapped"`
+	// GotLink is the link that went out after that tap.
+	GotLink int `json:"got_link"`
+	// Followed is the people who followed after the follow ask (Follow
+	// first).
+	Followed int `json:"followed"`
+	// Linked is the answers with a link button that counts taps.
+	Linked int `json:"linked"`
+	// Clicked is those link buttons tapped (the first tap per answer).
+	Clicked int `json:"clicked"`
+	// FollowUps is the follow-ups that went out.
+	FollowUps int `json:"follow_ups"`
+	// FollowUpClicked is the follow-up link buttons tapped.
+	FollowUpClicked int `json:"follow_up_clicked"`
+	// Answered is the people who wrote back within 7 days of the answer.
+	Answered int `json:"answered"`
+	// Variants is the matches on another form of a keyword (see
+	// AutomationEvent.Match).
+	Variants int `json:"variants"`
+	// PublicReplies is the public replies posted under comments.
+	PublicReplies int `json:"public_replies"`
+}
+
+// AutomationNotSent is one entry of AutomationResults.NotSent: a reason in
+// plain words (Label), its Outcome ("skipped" or "failed") and Count.
+type AutomationNotSent struct {
+	Label   string `json:"label"`
+	Outcome string `json:"outcome"`
+	Count   int    `json:"count"`
+}
+
+// AutomationSeriesPoint is one day (or week) of AutomationResults.Series:
+// Day ("YYYY-MM-DD") and one count per step.
+type AutomationSeriesPoint struct {
+	Day string `json:"day"`
+	// Sent is the answers that went out, by their send time.
+	Sent int `json:"sent"`
+	// Clicked is the first link taps, by the tap's time.
+	Clicked int `json:"clicked"`
+	// Answered is the people who wrote back, by the time of their first
+	// message back.
+	Answered int `json:"answered"`
+	// Commented is the matched comments and messages, by their time (as
+	// are NotSent, Tapped, GotLink and FollowUps).
+	Commented int `json:"commented"`
+	// NotSent is the people who got no DM.
+	NotSent int `json:"not_sent"`
+	// Tapped is the taps of the Follow first or tap step button.
+	Tapped int `json:"tapped"`
+	// GotLink is the links sent after that tap.
+	GotLink int `json:"got_link"`
+	// FollowUps is the follow-ups sent.
+	FollowUps int `json:"follow_ups"`
+}
+
+// AutomationStory is the Automations.EventStory answer: one person's story
+// with an automation.
+type AutomationStory struct {
+	// EventID is the event's id.
+	EventID string `json:"event_id"`
+	// Event is the event itself, the same object as one entry of
+	// Automations.ListEvents (its outcome and the times of the tap, the
+	// link, the follow-up and the answer).
+	Event AutomationEvent `json:"event"`
+	// Kind is "comment", "dm" or "story_reply".
+	Kind string `json:"kind"`
+	// Said is the comment or message (1000 characters). For "dm" and
+	// "story_reply" only with the inbox:read scope; otherwise nil.
+	Said *string `json:"said"`
+	// Post is the post the comment is on, as the inbox stored it; nil for a
+	// DM or story reply, or when the inbox has no copy.
+	Post *AutomationStoryPost `json:"post"`
+	// DM is what the automation sends now (its current DM text and button
+	// label). What was really sent is in Messages.
+	DM AutomationStoryDM `json:"dm"`
+	// Messages is the DM conversation with the person from 5 minutes before
+	// the comment to 8 days after it, oldest first, at most 60 messages, as
+	// the social inbox stored it. nil (null) without the inbox:read scope:
+	// DMs are private.
+	Messages []AutomationStoryMessage `json:"messages"`
+}
+
+// AutomationStoryPost is AutomationStory.Post.
+type AutomationStoryPost struct {
+	// Caption is the first line of the caption (120 characters).
+	Caption   *string `json:"caption"`
+	Thumbnail *string `json:"thumbnail"`
+}
+
+// AutomationStoryDM is AutomationStory.DM: the automation's current DM.
+type AutomationStoryDM struct {
+	Text *string `json:"text"`
+	// Button is the label of the link button, or nil.
+	Button *string `json:"button"`
+}
+
+// AutomationStoryMessage is one message of AutomationStory.Messages.
+type AutomationStoryMessage struct {
+	// ID is the inbox message id.
+	ID string `json:"id"`
+	// Direction is "incoming" (the person wrote it) or "outgoing" (the
+	// account sent it).
+	Direction string `json:"direction"`
+	// Text is the message (1000 characters).
+	Text *string `json:"text"`
+	// At is when it was sent (ISO 8601).
+	At string `json:"at"`
+	// Automation is true when an automation sent it (the answer, the link
+	// or the follow-up), false for a reply a person typed.
+	Automation bool `json:"automation"`
 }
 
 // CommentDMAutomationTrigger is the trigger of a CommentDMAutomationInput:
@@ -903,7 +1203,14 @@ type AutomationEventListParams struct {
 type CommentDMAutomationTrigger struct {
 	// Keywords: up to 20, 60 characters each. Required unless Match is "any".
 	Keywords []string `json:"keywords,omitempty"`
-	// Match is "word" (default), "contains" or "any".
+	// Match is "word" (default), "contains" or "any". "word": the keyword
+	// as a whole word, in the forms people write it:
+	// capitals, accents and fancy letters, longer letter runs ("guideee"), one common ending (-s, and -es, -ies, -ie, -y, -ey, -je,
+	// -jes, -tje, -tjes when 4 or more letters stay) and the singular of a
+	// plural keyword (LINKS catches "link"; NEWS does not catch "new").
+	// Never part of another word ("linkedin" does not match "link"), no
+	// typos. "contains" = anywhere in the text, "any" = every message, no
+	// keywords needed.
 	Match string `json:"match,omitempty"`
 }
 

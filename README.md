@@ -77,7 +77,7 @@ The API allows **100 requests per minute** per API key. When you exceed it, the 
 
 ## Return values
 
-Methods return the parsed response body as-is: single items come back as `ItemResponse[T]` (`{ "data": {...} }`), lists as `ListResponse[T]` (`{ "data": [...], "pagination": {...} }`), and some responses carry extra sibling fields (media uploads include `Compatibility`, PDF uploads include `Slides` and `MediaIDs`, post creates targeting X with a URL in the text include `Warnings`). Endpoints that respond `204 No Content` (deletes) return only an `error`.
+Methods return the parsed response body as-is: single items come back as `ItemResponse[T]` (`{ "data": {...} }`), lists as `ListResponse[T]` (`{ "data": [...], "pagination": {...} }`), and some responses carry extra sibling fields (media uploads include `Compatibility`, PDF uploads include `Slides` and `MediaIDs`, post create and update answers can include `Warnings`: `x_url_post_credits`, `image_fit` and `ignored_fields`). Endpoints that respond `204 No Content` (deletes) return only an `error`.
 
 ## Posts
 
@@ -125,7 +125,7 @@ _, err = client.Posts.Update(ctx, proposal.Data.ID, &omnisocials.PostUpdateParam
 
 ### Comment-to-DM automations
 
-Answer a keyword in an Instagram comment with a DM, once per person, with an optional public reply under the comment. Set `CommentDMAutomation` on `Create` (Instagram must be in `Channels`) and the automation is bound to that post; it starts listening once the post is live. Needs the opt-in `automations:write` scope on the key. `client.Automations` manages the automations themselves (`List`, `Get`, `Create`, `Update`, `Delete`) and reads their activity (`ListEvents`, `automations:read`). On `Update`, a `*CommentDMAutomationInput` replaces the post's automation and `omnisocials.Null` removes it. Instagram rules: one private reply per comment, within 7 days; OmniSocials caps sends at 700 DMs an hour per account, and an answer over the cap waits in a queue for up to a day.
+Answer a keyword in an Instagram comment with a DM, once per person, with an optional public reply under the comment. Set `CommentDMAutomation` on `Create` (Instagram must be in `Channels`) and the automation is bound to that post; it starts listening once the post is live. Needs the opt-in `automations:write` scope on the key. `client.Automations` manages the automations themselves (`List`, `Get`, `Create`, `Update`, `Delete`) and reads their activity and results (`ListEvents`, `Results`, `EventStory`, `automations:read`). On `Update`, a `*CommentDMAutomationInput` replaces the post's automation and `omnisocials.Null` removes it. Instagram rules: one private reply per comment, within 7 days; OmniSocials caps sends at 700 DMs an hour per account, and an answer over the cap waits in a queue for up to a day.
 
 ```go
 post, err := client.Posts.Create(ctx, &omnisocials.PostCreateParams{
@@ -187,6 +187,41 @@ _, err = client.Automations.Update(ctx, automationID, &omnisocials.AutomationUpd
 	},
 })
 ```
+
+A link button under the DM (`Actions.DM.Button`, Instagram and Facebook) has a `Title` of 1 to 20 characters and a `URL` that starts with `https://`, at most 900 characters (an `http://` address is a `400 validation_error`; the answer carries the parsed address, so a space becomes `%20`). With a button the DM text holds 640 characters (else 1000). Instagram shows the button on every answer; Facebook shows it on a DM answer in Messenger, and a Facebook comment answer carries the address on its own line under the text instead (that one is not counted). The button opens a short link on OmniSocials that counts the tap and forwards to your address (for 60 days after the DM and while your organisation has a plan; a link checker never counts): `Stats.Linked` and `Stats.Clicked` count the answers with a button and the taps, and `event.ClickedAt` is the first tap. The follow-up's button is counted the same way when its address starts with `https://` (`Stats.FollowUpClicks`). A link written in the DM text itself is never changed or counted. On `Update` a nil `Button` keeps the stored one and `RemoveButton: true` removes it. X has no buttons in DMs: a button there is a `400 dm_button_not_supported`. The button goes on `Automations.Create` and `Update` only, not in a post's `CommentDMAutomation`.
+
+```go
+_, err = client.Automations.Create(ctx, &omnisocials.AutomationCreateParams{
+	PostID:  "1024",
+	Trigger: &omnisocials.AutomationTriggerInput{Keywords: []string{"guide"}},
+	Actions: omnisocials.AutomationActions{
+		DM: omnisocials.AutomationDM{
+			Text:   "Here is the guide 👇",
+			Button: &omnisocials.AutomationDMButton{Title: "Get the guide", URL: "https://example.com/guide"},
+		},
+	},
+})
+```
+
+`Results` reads what an automation did in a period: the steps (`Commented`, `GotDM`, `Tapped`, `GotLink`, `Followed`, `Linked`, `Clicked`, `FollowUps`, `FollowUpClicked`, `Answered`, `Variants`, `PublicReplies`), the comments on its posts, why people got no DM (`NotSent`), a `Series` per day (per week from Monday for `"all"`) with one count per step (`Sent`, `Clicked`, `Answered`, `Commented`, `NotSent`, `Tapped`, `GotLink`, `FollowUps`) and the `Posts` that went live in the period (at most 9, oldest first; empty on X). `Period` is `"7d"`, `"30d"` (default) or `"all"`; the days are counted in `TimeZone` (default UTC). `ListEvents` takes `Filter: "clicked"` (people who tapped the link button) or `"answered"` (people who wrote back within 7 days) and `Outcome: "not_sent"` (skipped and failed together), and each event carries `Linked`, `ClickedAt`, `RepliedAt` and `Match` (the keyword matched in another form, such as "LINKS" for "link"). `EventStory` reads one person's whole story: the event, what they wrote (`Said`), the post, the automation's DM and the DM conversation after it (`Messages`); `Messages`, and `Said` for a DM or story reply, are nil without the `inbox:read` scope.
+
+```go
+results, err := client.Automations.Results(ctx, automationID, &omnisocials.AutomationResultsParams{Period: "7d", TimeZone: "Europe/Amsterdam"})
+fmt.Println(results.Data.Steps.GotDM, results.Data.Steps.Clicked) // 36 17
+for _, day := range results.Data.Series {
+	fmt.Println(day.Day, day.Sent, day.Clicked)
+}
+
+tapped, err := client.Automations.ListEvents(ctx, automationID, &omnisocials.AutomationEventListParams{Filter: "clicked"})
+fmt.Println(tapped.Counts["clicked"], tapped.Counts["answered"])
+
+story, err := client.Automations.EventStory(ctx, automationID, tapped.Data[0].ID)
+for _, m := range story.Data.Messages {
+	fmt.Println(m.At, m.Direction, m.Automation)
+}
+```
+
+`Match: "word"` (the default) also catches the forms people write: capitals, accents and fancy letters, longer letter runs ("guideee"), a plural or common ending ("guides"). It never matches part of another word ("linkedin" does not match "link") and does not fix typos.
 
 A Facebook Page works the same way, and the DM lands in Messenger: set `Platform: "facebook"` on `AutomationCreateParams`, or `FacebookPostID` for a Page post published outside OmniSocials. On a post, `CommentDMAutomationInput{Platforms: []string{"instagram", "facebook"}, ...}` makes one automation per channel with the same keywords and DM. Facebook has no story replies.
 

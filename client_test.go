@@ -364,6 +364,39 @@ func TestPostDraftFalseSerializes(t *testing.T) {
 	}
 }
 
+func TestPostUpdateLinkCardSerializes(t *testing.T) {
+	var bodies []string
+	client := newTestClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		data, _ := io.ReadAll(r.Body)
+		bodies = append(bodies, string(data))
+		fmt.Fprint(w, `{"data":{"id":"7","status":"scheduled"}}`)
+	}))
+
+	// An update sets the link card with link_url + link_title; the fields
+	// left nil are not sent.
+	_, err := client.Posts.Update(context.Background(), "7", &PostUpdateParams{
+		LinkURL:   "https://example.com/blog/new-feature",
+		LinkTitle: "New feature",
+	})
+	if err != nil {
+		t.Fatalf("Posts.Update: %v", err)
+	}
+	if !strings.Contains(bodies[0], `"link_url":"https://example.com/blog/new-feature"`) || !strings.Contains(bodies[0], `"link_title":"New feature"`) {
+		t.Fatalf("expected link_url and link_title in body, got %s", bodies[0])
+	}
+	if strings.Contains(bodies[0], "link_description") || strings.Contains(bodies[0], "link_thumbnail_url") {
+		t.Fatalf("expected nil link fields to be omitted, got %s", bodies[0])
+	}
+
+	// omnisocials.Null removes the card.
+	if _, err := client.Posts.Update(context.Background(), "7", &PostUpdateParams{LinkURL: Null}); err != nil {
+		t.Fatalf("Posts.Update: %v", err)
+	}
+	if !strings.Contains(bodies[1], `"link_url":null`) {
+		t.Fatalf("expected link_url null in body, got %s", bodies[1])
+	}
+}
+
 func TestPostMediaFitSerializes(t *testing.T) {
 	var gotBody string
 	client := newTestClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -385,6 +418,28 @@ func TestPostMediaFitSerializes(t *testing.T) {
 	}
 	if len(res.Warnings) != 1 || res.Warnings[0].Code != "image_fit" || res.Warnings[0].Action != "kept" || res.Warnings[0].Target != "2:3" {
 		t.Fatalf("expected one image_fit warning, got %+v", res.Warnings)
+	}
+}
+
+func TestPostIgnoredFieldsWarningParses(t *testing.T) {
+	client := newTestClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"data":{"id":"9","status":"draft"},"warnings":[{"code":"ignored_fields","fields":["platforms"],"message":"This endpoint does not read this field, so it was ignored: platforms."}]}`)
+	}))
+
+	// A top-level body field the endpoint does not read comes back as an
+	// ignored_fields warning naming it in Fields.
+	res, err := client.Posts.Create(context.Background(), &PostCreateParams{
+		Content:  "Hi",
+		Channels: []string{"linkedin"},
+	})
+	if err != nil {
+		t.Fatalf("Posts.Create: %v", err)
+	}
+	if len(res.Warnings) != 1 || res.Warnings[0].Code != "ignored_fields" {
+		t.Fatalf("expected one ignored_fields warning, got %+v", res.Warnings)
+	}
+	if got := res.Warnings[0].Fields; len(got) != 1 || got[0] != "platforms" {
+		t.Fatalf(`expected Fields ["platforms"], got %#v`, got)
 	}
 }
 

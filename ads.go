@@ -44,6 +44,12 @@ type AdsService struct {
 	// ReviewURL.
 	Drafts *AdDraftsService
 
+	// Creatives covers /ads/creatives (Ads > Creatives): the ad types with
+	// an example of each, making 3 versions of one type in the workspace's
+	// brand (costs credits) and reading the made versions
+	// (ads_creatives.go).
+	Creatives *AdCreativesService
+
 	// The Ads API parity sub-services (2026-11-05, ads_parity.go).
 
 	// Objects covers the campaigns, ad sets and ads of an ad account (also
@@ -180,14 +186,16 @@ type AdAccountInfo struct {
 	// ads do not run until the person adds one in the network's Ads
 	// Manager. Nil when the network does not say.
 	BillingOK *bool `json:"billing_ok,omitempty"`
+	// ConnectedWith (ChatGPT, openai) is "api_key" or "oauth".
+	ConnectedWith string `json:"connected_with,omitempty"`
 }
 
 // AdAccount is a connected ad account (Ads.ListAccounts).
 type AdAccount struct {
 	// ID is the OmniSocials ad account id (use it as AdAccountID).
 	ID AdID `json:"id"`
-	// Platform is "meta", "pinterest", "tiktok", "linkedin", "x" or
-	// "google".
+	// Platform is "meta", "pinterest", "tiktok", "linkedin", "x", "google",
+	// "reddit", "openai" (ads in ChatGPT) or "microsoft" (Microsoft Advertising).
 	Platform string `json:"platform"`
 	// ExternalAccountID is the network's own ad account id (Meta act_...).
 	ExternalAccountID string         `json:"external_account_id"`
@@ -256,8 +264,8 @@ type AdCampaign struct {
 type AdCampaignListParams struct {
 	// Status is one of the AdCampaign statuses.
 	Status string
-	// Platform is "meta", "pinterest", "tiktok", "linkedin", "x" or
-	// "google".
+	// Platform is "meta", "pinterest", "tiktok", "linkedin", "x", "google",
+	// "reddit", "openai" (ads in ChatGPT) or "microsoft" (Microsoft Advertising).
 	Platform string
 	// CampaignType is "campaign" or "boost".
 	CampaignType string
@@ -370,14 +378,44 @@ type AdsCurrencyTotals struct {
 	Clicks      float64 `json:"clicks"`
 }
 
+// AdsUnconvertedSpend is spend in a currency the European Central Bank
+// publishes no rate for (for example ARS), in that currency's own units.
+type AdsUnconvertedSpend struct {
+	Currency string  `json:"currency"`
+	Spend    float64 `json:"spend"`
+}
+
+// AdsConvertedTotals is the lifetime spend of every currency in one
+// currency, the workspace's display currency. Each day's spend converts at
+// that day's euro reference rate of the European Central Bank (ECB); spend
+// the daily snapshots do not cover converts at the newest rate. Budgets are
+// never converted.
+type AdsConvertedTotals struct {
+	// Currency is the display currency (the same as AdsOverview.DisplayCurrency).
+	Currency string `json:"currency"`
+	// Spend is the converted lifetime spend. With one currency it equals
+	// the plain total. Spend in Unconverted is not in it.
+	Spend float64 `json:"spend"`
+	// Unconverted lists spend without an ECB rate, never guessed.
+	Unconverted []AdsUnconvertedSpend `json:"unconverted"`
+}
+
 // AdsOverview is the Ads.Overview payload.
 type AdsOverview struct {
 	ConnectedAccounts int            `json:"connected_accounts"`
 	CampaignsTotal    int            `json:"campaigns_total"`
 	CampaignsByStatus map[string]int `json:"campaigns_by_status"`
 	Totals            AdsTotals      `json:"totals"`
-	// TotalsByCurrency holds spend, impressions and clicks per currency.
+	// TotalsByCurrency holds spend, impressions and clicks per currency,
+	// as the networks report it.
 	TotalsByCurrency []AdsCurrencyTotals `json:"totals_by_currency"`
+	// DisplayCurrency is the workspace's one display currency: its only
+	// currency, else the one a person picked in the OmniSocials app, else
+	// the currency of most of the spend. nil when no currency is known.
+	DisplayCurrency *string `json:"display_currency,omitempty"`
+	// TotalsConverted is every currency's spend in DisplayCurrency. nil when
+	// no currency is known.
+	TotalsConverted *AdsConvertedTotals `json:"totals_converted,omitempty"`
 }
 
 // BoostSuggestion is an organic post that does better than the workspace
@@ -559,6 +597,10 @@ type AdCapabilities struct {
 	// NetworkStates per network: "live", "preview" (your organisation only)
 	// or "coming_soon".
 	NetworkStates map[string]string `json:"network_states,omitempty"`
+	// BoostChannels lists, per network, the channels of a published post that
+	// Boost can boost on this server (linkedin: "linkedin_page", and
+	// "linkedin" where posts of a LinkedIn profile can be boosted).
+	BoostChannels map[string][]string `json:"boost_channels,omitempty"`
 	// APIDraftOnly lists the networks where every API caller stops at the
 	// draft, also a key with ads:spend (Google): a person starts and changes
 	// those ads in the app. The MCP stops at the draft on every network.
@@ -621,7 +663,8 @@ type AdDraftAd struct {
 	// Network holds network-only fields, e.g. {"google": {"business_name":
 	// "...", "logo": {"url": "..."}}}, {"meta": AdMetaAdFields{...}},
 	// {"tiktok": AdTikTokAdFields{...}}, {"linkedin": {"lead_form_id":
-	// "..."}} or Google's "responsive_search_ad" (AdResponsiveSearchAd).
+	// "..."}}, {"microsoft": AdMicrosoftAdFields{...}} or Google's
+	// "responsive_search_ad" (AdResponsiveSearchAd).
 	Network        map[string]any    `json:"network,omitempty"`
 	PlacementMedia *AdPlacementMedia `json:"placement_media,omitempty"`
 }
@@ -640,7 +683,8 @@ type AdDraftTargeting struct {
 	// Placements is "automatic" (default) or "feeds".
 	Placements string `json:"placements,omitempty"`
 	// PoliticalIntent is LinkedIn's EU statement: "NOT_POLITICAL" or
-	// "POLITICAL".
+	// "POLITICAL". Microsoft takes no political ads: "POLITICAL" answers
+	// microsoft_political_ads_not_allowed there.
 	PoliticalIntent string `json:"political_intent,omitempty"`
 	// SpecialAdCategories and SpecialAdCategoryCountry are Meta's special
 	// ad categories (housing, employment, financial products, ...).
@@ -771,6 +815,44 @@ type AdDraft struct {
 	ReviewURL       string            `json:"review_url"`
 	CurrencyChanged *AdCurrencyChange `json:"currency_changed,omitempty"`
 	UpdatedAt       *string           `json:"updated_at,omitempty"`
+	// ClientApproval is read-only: the newest time a person sent this draft
+	// to the workspace's client for approval in OmniSocials, with the
+	// client's answer. Nil when it was never sent, and for a client's own
+	// credential. While it waits, Ads.Drafts.Launch answers 409
+	// waiting_for_client; saving the draft cancels it (CancelReason
+	// "edited").
+	ClientApproval *AdClientApproval `json:"client_approval,omitempty"`
+}
+
+// AdClientApproval is the client's answer on an ad draft.
+type AdClientApproval struct {
+	// Status is "waiting" (the client's turn), "approved", "changes" (the
+	// client asked for changes, see Note), "cancelled" or "expired".
+	Status string `json:"status"`
+	// CancelReason is set only with status "cancelled": "edited",
+	// "taken_back", "started", "deleted", "sender_left" or "replaced".
+	CancelReason *string                `json:"cancel_reason,omitempty"`
+	Client       AdClientApprovalClient `json:"client"`
+	SentAt       string                 `json:"sent_at"`
+	DecidedAt    *string                `json:"decided_at,omitempty"`
+	// Note is the client's note with "Ask for changes".
+	Note *string `json:"note,omitempty"`
+	// Amount is what the client approves, as sent, in the ad account's
+	// currency (major units).
+	Amount AdClientApprovalAmount `json:"amount"`
+}
+
+// AdClientApprovalClient names the client a draft was sent to.
+type AdClientApprovalClient struct {
+	Name *string `json:"name,omitempty"`
+}
+
+// AdClientApprovalAmount is the amount a client approves.
+type AdClientApprovalAmount struct {
+	Daily    *float64 `json:"daily,omitempty"`
+	Total    *float64 `json:"total,omitempty"`
+	Currency *string  `json:"currency,omitempty"`
+	Days     *int     `json:"days,omitempty"`
 }
 
 // AdFollowerShare is the share of the Instagram followers in one country,
@@ -1044,7 +1126,9 @@ func (s *AdsService) Delete(ctx context.Context, id AdID) (*ItemResponse[AdDelet
 
 // Overview calls `GET /ads/overview`: accounts, campaigns per status and
 // the totals. Totals.Spend is nil when the campaigns use more than one
-// currency: read TotalsByCurrency then. Requires the ads:read scope.
+// currency: read TotalsByCurrency then, or TotalsConverted for the spend
+// of every currency in DisplayCurrency (at the ECB rate of each day).
+// Requires the ads:read scope.
 func (s *AdsService) Overview(ctx context.Context) (*ItemResponse[AdsOverview], error) {
 	var out ItemResponse[AdsOverview]
 	if err := s.client.get(ctx, "/ads/overview", nil, &out); err != nil {

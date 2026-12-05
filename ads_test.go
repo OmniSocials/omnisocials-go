@@ -388,7 +388,9 @@ func TestAdsOverviewPerCurrencyAndCapabilitiesStopLists(t *testing.T) {
 			fmt.Fprint(w, `{"data":{"connected_accounts":2,"campaigns_total":3,"campaigns_by_status":{"active":2},
 				"totals":{"spend":null,"currency":null,"impressions":3000,"clicks":40},
 				"totals_by_currency":[{"currency":"EUR","spend":10.5,"impressions":1000,"clicks":15},
-				{"currency":"JPY","spend":1500,"impressions":2000,"clicks":25}]}}`)
+				{"currency":"JPY","spend":1500,"impressions":2000,"clicks":25}],
+				"display_currency":"EUR",
+				"totals_converted":{"currency":"EUR","spend":19.71,"unconverted":[{"currency":"ARS","spend":12400}]}}}`)
 		default:
 			fmt.Fprint(w, `{"data":{"networks":[],"goals":[],"ctas":[],"create_networks":["meta"],
 				"api_draft_only":["google"],"api_stop_in_app":["google"]}}`)
@@ -405,6 +407,12 @@ func TestAdsOverviewPerCurrencyAndCapabilitiesStopLists(t *testing.T) {
 		len(o.TotalsByCurrency) != 2 || o.TotalsByCurrency[1].Currency == nil ||
 		*o.TotalsByCurrency[1].Currency != "JPY" || o.TotalsByCurrency[1].Spend != 1500 {
 		t.Fatalf("unexpected overview: %+v", o)
+	}
+	if o.DisplayCurrency == nil || *o.DisplayCurrency != "EUR" || o.TotalsConverted == nil ||
+		o.TotalsConverted.Currency != "EUR" || o.TotalsConverted.Spend != 19.71 ||
+		len(o.TotalsConverted.Unconverted) != 1 || o.TotalsConverted.Unconverted[0].Currency != "ARS" ||
+		o.TotalsConverted.Unconverted[0].Spend != 12400 {
+		t.Fatalf("unexpected converted totals: %+v %+v", o.DisplayCurrency, o.TotalsConverted)
 	}
 
 	caps, err := client.Ads.Capabilities(ctx)

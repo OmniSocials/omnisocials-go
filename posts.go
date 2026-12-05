@@ -598,9 +598,10 @@ func (s *PostsService) RecentPlatform(ctx context.Context, params *RecentPlatfor
 // shows uncropped (Action "cropped", "kept" or "crop_failed");
 // PostCreateParams.MediaFit steers it per channel.
 //
-// A top-level body field the endpoint does not read is no error, but
-// Warnings then starts with a PostWarning with Code "ignored_fields" whose
-// Fields lists them (e.g. ["platforms"]); nothing under them was saved.
+// A body field or channel option the endpoint does not read is no error,
+// but Warnings then starts with a PostWarning with Code "ignored_fields"
+// whose Fields lists them (e.g. ["linkedin.firstComment"]); nothing under
+// them was saved.
 //
 // A media id that is still processing (a large video is checked and
 // converted after upload) returns a 409 *APIError with Code

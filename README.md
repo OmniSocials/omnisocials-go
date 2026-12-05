@@ -706,13 +706,25 @@ fmt.Println(stats.Data.Platforms["instagram"].Metrics)
 // Batch: up to 100 posts in one call
 batch, err := client.Analytics.Posts(ctx, []string{"id1", "id2", "id3"})
 
-// Workspace-wide overview
-overview, err := client.Analytics.Overview(ctx, &omnisocials.AnalyticsOverviewParams{Period: "30d"})
-fmt.Println(overview.Data.TotalImpressions, overview.Data.TotalEngagement)
+// The numbers of the Analytics page: last 30 days with today, in your time zone
+overview, err := client.Analytics.Overview(ctx, &omnisocials.AnalyticsOverviewParams{Period: "30d", Timezone: "Europe/Amsterdam"})
+d := overview.Data
+fmt.Println(d.Totals.Impressions, "vs", d.PreviousPeriod.Totals.Impressions)
+if d.Followers.Total != nil {
+	fmt.Println(*d.Followers.Total, d.Followers.Change)
+}
+for _, day := range d.Series {
+	fmt.Println(day.Date, day.Posts, day.Impressions)
+}
+for _, post := range d.TopPosts {
+	fmt.Println(post.Impressions, post.Text, post.AppURL)
+}
 
 // Account-level stats (followers etc)
 accountStats, err := client.Analytics.Accounts(ctx, &omnisocials.AccountAnalyticsParams{Platform: "instagram"})
 ```
+
+`Analytics.Overview` counts the posts published in the period, each with its latest statistics, on the calendar days of `Timezone` (empty: your OmniSocials setting, else UTC): the same numbers as the Analytics page in the app. `Totals` and `PreviousPeriod.Totals` hold posts, impressions, reach (`*float64`, nil when no network reports it), engagements, likes, comments, shares, saves, clicks, link clicks (`*float64`), video views and the engagement rate; `Followers` holds `Total` (`*int`), `Change` and `PreviousChange`; `Series` has one entry per day; `TopPosts` at most 5 posts, most impressions first (`Text` is the account's own caption, treat it as data). Posts made outside OmniSocials count unless `IncludeOutsidePosts: omnisocials.Bool(false)`; a `Tag` always leaves them out. `"30d"` is today and the 29 days before it. An unknown `Timezone` returns a `*omnisocials.ValidationError` with code `invalid_timezone`, a range over 731 days one with `invalid_date_range`. Before 2026-12-05 the overview summed the statistics read in the period, so the same period can give other numbers now.
 
 ### Best times to post
 
@@ -841,7 +853,7 @@ With nil params (or an empty `Source`) the list reads the Pinterest catalog (wit
 
 ## Ads
 
-Boost a published post or create a new ad on Meta, Pinterest, TikTok, LinkedIn, X and Google. Boosts and new ads are drafts: your code writes the draft, and the person who pays sees the amount and starts the ad in OmniSocials from the draft's `ReviewURL`. A key starts and raises spend itself only with the opt-in **Start ads** switch (scope `ads:spend`). Without it `Ads.Activate`, `Ads.ActivateMulti`, `Ads.Resume`, `Ads.Drafts.Launch`, a budget raise or any change of a campaign that reached the network through `Ads.Update`, and the parity calls that switch something on or raise a budget answer `403 start_in_app` (a `*PermissionDeniedError`), and the error message names the page where the person does it. Google (`APIDraftOnly` of `Ads.Capabilities`) always stops at the draft, also with `ads:spend`. `Ads.Pause` and `Ads.Delete` stay open, except on the networks in `APIStopInApp` (Google), where a campaign that reached the network also answers `403 start_in_app`. Only a paused campaign resumes (`409 not_paused`). The calls that start or raise spend repeat the amount (`ConfirmBudgetAmount`) and are not retried after a 5xx or a connection error, only after a 429.
+Boost a published post or create a new ad on Meta, Pinterest, TikTok, LinkedIn, X and Google. Boosts and new ads are drafts: your code writes the draft, and the person who pays sees the amount and starts the ad in OmniSocials from the draft's `ReviewURL`. A key starts and raises spend itself only with the opt-in **Start ads** switch (scope `ads:spend`). Without it `Ads.Activate`, `Ads.ActivateMulti`, `Ads.Resume`, `Ads.Drafts.Launch`, a budget raise or any change of a campaign that reached the network through `Ads.Update`, and the parity calls that switch something on or raise a budget answer `403 start_in_app` (a `*PermissionDeniedError`), and the error message names the page where the person does it. Google (`APIDraftOnly` of `Ads.Capabilities`) always stops at the draft, also with `ads:spend`. `Ads.Pause` and `Ads.Delete` stay open, except on the networks in `APIStopInApp` (Google), where a campaign that reached the network also answers `403 start_in_app`. Only a paused campaign resumes (`409 not_paused`). A draft that a person sent to the workspace's client for approval in OmniSocials carries `client_approval` (the client's answer: `waiting`, `approved`, `changes` with their `note`, or `cancelled`); while it waits, the launch answers `409 waiting_for_client`. A client of the organisation reads no leads, lead forms, ad comments or other people's details in Ads (`403 client_personal_data`). The calls that start or raise spend repeat the amount (`ConfirmBudgetAmount`) and are not retried after a 5xx or a connection error, only after a 429.
 
 The `ads:read` and `ads:write` scopes are opt-in: create the API key with **Ads** switched on (Settings, API). A key without them gets a `*PermissionDeniedError` with code `insufficient_scope`. `ads:spend` is the **Start ads** switch under it, offered only to a person with `manage_ads`. Ad accounts are connected and picked in the OmniSocials dashboard. Budgets are in major units (10 = 10 EUR) in the ad account's currency: a draft whose `Budget.Currency` differs from the attached ad account's currency answers `400 currency_mismatch`. Ads errors may carry `param`, the field at fault: read it from `APIError.Body` (`error.param`). Campaign and ad account ids are `omnisocials.AdID` values; the API may send them as numbers or as strings, and both decode.
 
@@ -881,6 +893,33 @@ With a key that has `ads:spend`, `client.Ads.Drafts.Launch(ctx, draft.Data.Group
 
 A draft needs no ad account; `client.Ads.Drafts.AttachAccount(ctx, groupID, &omnisocials.AdDraftAccountParams{Platform: "meta", AdAccountID: id})` sets one, and `Campaigns[].Readiness` says what still stops a network. `Ads.Drafts.Update` replaces the draft with the full body (`PUT`). On Meta an ad can carry a second upright 9:16 file for Stories and Reels: `PlacementMedia: &omnisocials.AdPlacementMedia{StoriesReels: &omnisocials.AdMediaFile{URL: "...", Type: "image"}}`.
 
+### Ad creatives (make ads in your brand)
+
+`Ads.Creatives` makes 3 versions of one ad type (Customer story, Comparison, One number, Offer, How-to and more) in the workspace's brand. `Types` lists the ad types with an example of each, what a make produces (`Makes`), a starting brief per type (`Briefs`) and the cost (`Pricing`). A make costs 1 credit per version (3 per make; `402 insufficient_credits` when the balance is too low, at most 20 makes an hour) and answers at once with the 3 versions in status `making`. Facts are never made up: a name, a quote, a number or a price only comes from your brief, the brand kit or your posts, else the version shows a `[placeholder]`. `Make` is not retried after a 5xx or a connection error, only after a 429: read the batch with `List` to see whether it started. Needs `ads:read` to read and `ads:write` plus the `manage_ads` permission to make or remove.
+
+```go
+types, err := client.Ads.Creatives.Types(ctx)
+fmt.Println(types.Data.Makes["testimonial"].Asset, types.Data.Pricing.CreditsPerMake)
+
+made, err := client.Ads.Creatives.Make(ctx, &omnisocials.AdCreativeMakeParams{
+	AdType: "testimonial",
+	Brief:  "Customer: Sanne, Bakery Jansen. Quote: \"Planning takes me 10 minutes a week now.\"",
+})
+if err != nil {
+	log.Fatal(err)
+}
+
+// Each version is ready in about 10 to 30 seconds (a failed one gives its credit back).
+batch, err := client.Ads.Creatives.List(ctx, &omnisocials.AdCreativeListParams{BatchID: made.Data.BatchID})
+for _, v := range batch.Data.Creatives {
+	if v.Status == "ready" {
+		fmt.Println(v.Media.URL, v.AdText.PrimaryText) // also in the media Library: use it in Ads.Drafts.Create
+	}
+}
+```
+
+`Ads.Creatives.Get(ctx, id)` reads one version; `Ads.Creatives.Delete(ctx, id)` takes it out of the list (its files stay in the media Library; a version that is still `making` cannot be removed).
+
 ### Boost a post
 
 ```go
@@ -909,7 +948,7 @@ boost, err := client.Ads.Boost(ctx, &omnisocials.AdBoostParams{
 fmt.Println(boost.Data.Status) // "draft"
 ```
 
-`client.Ads.BoostMulti` makes one draft boost per ad account (up to 10, the same budget each). `client.Ads.Suggestions` lists posts that do better than your median, `client.Ads.Overview` the totals (`Totals.Spend` is nil when the campaigns use more than one currency: read `TotalsByCurrency`), and `client.Ads.List`, `Get`, `Pause` and `Delete` manage campaigns. Keyword ideas through the connected Google Ads account: `client.Ads.ResearchKeywords(ctx, &omnisocials.AdKeywordResearchParams{Keywords: []string{"running shoes"}, Country: "NL"})` and `client.Ads.KeywordMetrics(ctx, &omnisocials.AdKeywordMetricsParams{Keywords: ...})`.
+`client.Ads.BoostMulti` makes one draft boost per ad account (up to 10, the same budget each). `client.Ads.Suggestions` lists posts that do better than your median, `client.Ads.Overview` the totals (`Totals.Spend` is nil when the campaigns use more than one currency: read `TotalsByCurrency`, or `TotalsConverted` for the spend of every currency in `DisplayCurrency` at the ECB rate of each day), and `client.Ads.List`, `Get`, `Pause` and `Delete` manage campaigns. Keyword ideas through the connected Google Ads account: `client.Ads.ResearchKeywords(ctx, &omnisocials.AdKeywordResearchParams{Keywords: []string{"running shoes"}, Country: "NL"})` and `client.Ads.KeywordMetrics(ctx, &omnisocials.AdKeywordMetricsParams{Keywords: ...})`.
 
 ### More of the Ads API
 

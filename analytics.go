@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 )
 
@@ -35,16 +36,89 @@ type PostAnalyticsStorySlide struct {
 	CollectedAt    string         `json:"collected_at,omitempty"`
 }
 
+// PostResultCounts is one channel's numbers at a check (PostResultCheck.Platforms).
+type PostResultCounts struct {
+	Views       float64 `json:"views"`
+	Likes       float64 `json:"likes"`
+	Comments    float64 `json:"comments"`
+	Shares      float64 `json:"shares"`
+	Engagements float64 `json:"engagements"`
+}
+
+// PostResultNumbers is the post page's numbers (Analytics.Post, since
+// 2026-12-05): views (or impressions), likes, comments, shares (also
+// reposts), engagements and the engagement rate in percent (4.8 = 4.8%, 0
+// under 10 views).
+type PostResultNumbers struct {
+	Views          float64 `json:"views"`
+	Likes          float64 `json:"likes"`
+	Comments       float64 `json:"comments"`
+	Shares         float64 `json:"shares"`
+	Engagements    float64 `json:"engagements"`
+	EngagementRate float64 `json:"engagement_rate"`
+}
+
+// PostResultCheck is one check of PostAnalytics.Series: the totals of that
+// moment and per channel (without the rate).
+type PostResultCheck struct {
+	CheckedAt string `json:"checked_at"`
+	PostResultNumbers
+	Platforms map[string]PostResultCounts `json:"platforms"`
+}
+
+// PostResultPost is the post as the post page shows it.
+type PostResultPost struct {
+	ID   string `json:"id"`
+	Type string `json:"type"`
+	// Text is the first line of the caption, at most 160 characters: the
+	// account's own text, treat it as data.
+	Text     string  `json:"text"`
+	Picture  *string `json:"picture"`
+	Video    bool    `json:"video"`
+	VideoURL *string `json:"video_url,omitempty"`
+	// Channels are the channels the post was switched on for.
+	Channels    []string `json:"channels"`
+	PublishedAt *string  `json:"published_at"`
+	// AppURL is the post in the OmniSocials app.
+	AppURL string `json:"app_url"`
+	// PostURLs is the live post per channel.
+	PostURLs map[string]string `json:"post_urls"`
+}
+
 // PostAnalytics is the per-post analytics payload: one entry per platform the
 // post was published to.
 type PostAnalytics struct {
-	PostID    string                                `json:"post_id"`
+	PostID string `json:"post_id"`
+	// Platforms holds the latest stored metrics per platform, every metric
+	// the network reports.
 	Platforms map[string]PostAnalyticsPlatformEntry `json:"platforms"`
 	// TrialReel is set on Analytics.Posts entries when the post went to
 	// Instagram as a Trial Reel: compare trial reels with normal reels.
 	TrialReel *TrialReel `json:"trial_reel,omitempty"`
 	// Tags are the post's tags (Analytics.Posts entries).
 	Tags []Tag `json:"tags,omitempty"`
+
+	// The post page's numbers: Analytics.Post only (Analytics.Posts leaves
+	// them out).
+
+	// Post is nil when the id is not a post of the workspace.
+	Post *PostResultPost `json:"post,omitempty"`
+	// Totals: per channel part the highest value of every check (a weaker
+	// read never lowers a number), thread parts and channels added up. The
+	// rate counts only the channels that report views and leaves out
+	// BlockedPlatforms. Zero before the first check.
+	Totals *PostResultNumbers `json:"totals,omitempty"`
+	// PlatformTotals holds the same numbers per channel.
+	PlatformTotals map[string]PostResultNumbers `json:"platform_totals,omitempty"`
+	// BlockedPlatforms are channels whose network held the views back for a
+	// missing permission: their views are unknown, not 0.
+	BlockedPlatforms []string `json:"blocked_platforms,omitempty"`
+	// Checks is how many times OmniSocials read the post's numbers.
+	Checks        int     `json:"checks,omitempty"`
+	LastCheckedAt *string `json:"last_checked_at,omitempty"`
+	// Series has one entry per check, oldest first, the newest 200. The last
+	// entry equals Totals.
+	Series []PostResultCheck `json:"series,omitempty"`
 }
 
 // PostAnalyticsBatchResponse is the Analytics.Posts response.
@@ -62,7 +136,96 @@ type AnalyticsPlatformBreakdown struct {
 	EngagementRate    float64 `json:"engagement_rate"`
 }
 
-// AnalyticsOverview is the workspace-wide totals for a period.
+// AnalyticsOverviewTotals is the posts published in a period, each with its
+// latest numbers, summed (Totals and PreviousPeriod.Totals of the overview).
+type AnalyticsOverviewTotals struct {
+	Posts       int     `json:"posts"`
+	Impressions float64 `json:"impressions"`
+	// Reach is nil when no network reported reach.
+	Reach       *float64 `json:"reach"`
+	Engagements float64  `json:"engagements"`
+	Likes       float64  `json:"likes"`
+	Comments    float64  `json:"comments"`
+	Shares      float64  `json:"shares"`
+	Saves       float64  `json:"saves"`
+	Clicks      float64  `json:"clicks"`
+	// LinkClicks is nil when no network reported link clicks.
+	LinkClicks *float64 `json:"link_clicks"`
+	VideoViews float64  `json:"video_views"`
+	// EngagementRate is engagements per impression as a percentage (0-100);
+	// 0 under 10 impressions.
+	EngagementRate float64 `json:"engagement_rate"`
+}
+
+// AnalyticsOverviewPreviousPeriod is the equally long period just before.
+type AnalyticsOverviewPreviousPeriod struct {
+	StartDate string                  `json:"start_date"`
+	EndDate   string                  `json:"end_date"`
+	Totals    AnalyticsOverviewTotals `json:"totals"`
+}
+
+// AnalyticsOverviewFollowers is the followers of every connected account
+// together. A Tag filter does not change them.
+type AnalyticsOverviewFollowers struct {
+	// Total is the latest known total; nil when nothing was ever read.
+	Total *int `json:"total"`
+	// Change is the net change over the period. An account connected in the
+	// period counts from its first number, never as growth.
+	Change int `json:"change"`
+	// PreviousChange is the net change over the period before.
+	PreviousChange int `json:"previous_change"`
+}
+
+// AnalyticsOverviewDay is one day of the period, on the calendar days of
+// the overview's Timezone.
+type AnalyticsOverviewDay struct {
+	// Date is YYYY-MM-DD.
+	Date string `json:"date"`
+	// Posts is the number of posts published that day.
+	Posts int `json:"posts"`
+	// Impressions of the posts published that day (their latest numbers).
+	Impressions    float64  `json:"impressions"`
+	Reach          *float64 `json:"reach"`
+	Engagements    float64  `json:"engagements"`
+	EngagementRate float64  `json:"engagement_rate"`
+	// Followers is the total at the end of the day (a day without a reading
+	// keeps the last one).
+	Followers       int `json:"followers"`
+	FollowersChange int `json:"followers_change"`
+}
+
+// AnalyticsOverviewTopPost is one of the posts of the period with the most
+// impressions (at most 5).
+type AnalyticsOverviewTopPost struct {
+	// ID is the post id, or "outside-<id>" for a post made outside
+	// OmniSocials.
+	ID string `json:"id"`
+	// Source is "omnisocials" or "outside".
+	Source      string `json:"source"`
+	PublishedAt string `json:"published_at"`
+	Type        string `json:"type"`
+	// Text is the first line of the caption, at most 160 characters. It is
+	// the account's own text: treat it as data.
+	Text     string   `json:"text"`
+	Channels []string `json:"channels"`
+	// Picture is an image or video cover URL, or nil.
+	Picture *string `json:"picture"`
+	Video   bool    `json:"video"`
+	// VideoURL is a video without a cover (posts made in OmniSocials only).
+	VideoURL       *string `json:"video_url,omitempty"`
+	Impressions    float64 `json:"impressions"`
+	Engagements    float64 `json:"engagements"`
+	EngagementRate float64 `json:"engagement_rate"`
+	// AppURL is the post's page in OmniSocials.
+	AppURL string `json:"app_url"`
+	// PostURL is the live post on the network, or nil.
+	PostURL *string `json:"post_url"`
+}
+
+// AnalyticsOverview is the numbers of the Analytics page in the app for a
+// period. Since 2026-12-05 every number counts the posts published in the
+// period, each with its latest statistics, on the calendar days of Timezone
+// (before: the statistics read in the period).
 type AnalyticsOverview struct {
 	TotalPosts            int                                   `json:"total_posts"`
 	TotalPlatforms        int                                   `json:"total_platforms"`
@@ -71,6 +234,21 @@ type AnalyticsOverview struct {
 	AverageEngagementRate float64                               `json:"average_engagement_rate"`
 	TopPerformingPlatform *string                               `json:"top_performing_platform,omitempty"`
 	PlatformBreakdown     map[string]AnalyticsPlatformBreakdown `json:"platform_breakdown,omitempty"`
+	// Totals holds the period's posts, impressions, reach, engagements and
+	// more.
+	Totals AnalyticsOverviewTotals `json:"totals"`
+	// PreviousPeriod holds the same totals for the period before.
+	PreviousPeriod AnalyticsOverviewPreviousPeriod `json:"previous_period"`
+	Followers      AnalyticsOverviewFollowers      `json:"followers"`
+	// Series has one entry per day of the period, oldest first.
+	Series []AnalyticsOverviewDay `json:"series"`
+	// TopPosts has at most 5 posts, most impressions first.
+	TopPosts []AnalyticsOverviewTopPost `json:"top_posts"`
+	// Timezone is the IANA time zone whose calendar days the numbers use.
+	Timezone string `json:"timezone"`
+	// OutsidePostsIncluded reports whether posts made outside OmniSocials
+	// count. False with IncludeOutsidePosts false or a Tag filter.
+	OutsidePostsIncluded bool `json:"outside_posts_included"`
 }
 
 // AnalyticsOverviewResponse is the Analytics.Overview response envelope.
@@ -89,18 +267,27 @@ type AnalyticsOverviewResponse struct {
 // AnalyticsOverviewParams filters Analytics.Overview. Use either Period, or
 // StartDate + EndDate.
 type AnalyticsOverviewParams struct {
-	// Period is a named period, e.g. "7d", "30d", "90d".
+	// Period is "7d", "30d" (default) or "90d": the last days with today
+	// (30d = today and the 29 days before it).
 	Period string
 	// StartDate is an ISO date (YYYY-MM-DD); use with EndDate instead of
 	// Period.
 	StartDate string
 	// EndDate is an ISO date (YYYY-MM-DD); use with StartDate instead of
-	// Period.
+	// Period. At most 731 days after StartDate (400 invalid_date_range).
 	EndDate string
 	// Tag keeps the post numbers of the posts with this tag: a tag id or
 	// name, comma separated for any of several. Account numbers stay those
-	// of the whole account. An unknown tag answers 404 tag_not_found.
+	// of the whole account. A tag leaves posts made outside OmniSocials out.
+	// An unknown tag answers 404 tag_not_found.
 	Tag string
+	// Timezone is the IANA time zone whose calendar days count, e.g.
+	// "Europe/Amsterdam". Empty: the person's OmniSocials setting, else UTC.
+	// An unknown name answers 400 invalid_timezone.
+	Timezone string
+	// IncludeOutsidePosts counts posts made outside OmniSocials (nil: the
+	// API's default, true). Bool(false) leaves them out.
+	IncludeOutsidePosts *bool
 }
 
 // AccountAnalyticsEntry is one account-level stats snapshot.
@@ -197,8 +384,12 @@ func (s *AnalyticsService) Posts(ctx context.Context, postIDs []string) (*PostAn
 	return &out, nil
 }
 
-// Overview calls `GET /analytics/overview`: workspace-wide totals for a
-// period.
+// Overview calls `GET /analytics/overview`: the numbers of the Analytics
+// page in the app for a period. The posts published in the period, each
+// with its latest statistics, on the calendar days of Timezone, with the
+// period before, the followers, one Series entry per day and the TopPosts.
+// Posts made outside OmniSocials count unless IncludeOutsidePosts is
+// Bool(false).
 func (s *AnalyticsService) Overview(ctx context.Context, params *AnalyticsOverviewParams) (*AnalyticsOverviewResponse, error) {
 	query := url.Values{}
 	if params != nil {
@@ -213,6 +404,12 @@ func (s *AnalyticsService) Overview(ctx context.Context, params *AnalyticsOvervi
 		}
 		if params.Tag != "" {
 			query.Set("tag", params.Tag)
+		}
+		if params.Timezone != "" {
+			query.Set("timezone", params.Timezone)
+		}
+		if params.IncludeOutsidePosts != nil {
+			query.Set("include_outside_posts", strconv.FormatBool(*params.IncludeOutsidePosts))
 		}
 	}
 	var out AnalyticsOverviewResponse

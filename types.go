@@ -32,9 +32,10 @@ type ItemResponse[T any] struct {
 
 // PostWarning is one entry of the optional top-level `warnings` array on post
 // create and update responses. Three codes. "ignored_fields" (first in the
-// array when present): top-level body fields the endpoint does not read,
-// listed in Fields; nothing under them was saved (channel options go at the
-// top level, `"linkedin": {"first_comment": ...}`, not under "platforms").
+// array when present): body fields and channel options the endpoint does
+// not read, listed in Fields ("publish_now", "linkedin.firstComment");
+// nothing under them was saved (channel options go at the top level,
+// `"linkedin": {"first_comment": ...}`, or under "platforms").
 // "x_url_post_credits": X bills API posts whose text contains a URL at a
 // premium, and OmniSocials passes that through as prepaid credits (20
 // credits per URL-containing tweet; threads billed per part with a link).

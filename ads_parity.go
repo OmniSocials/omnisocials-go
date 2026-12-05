@@ -144,6 +144,7 @@ func newAdsService(c *Client) *AdsService {
 	return &AdsService{
 		client:          c,
 		Drafts:          &AdDraftsService{client: c},
+		Creatives:       &AdCreativesService{client: c},
 		Objects:         &AdObjectsService{client: c},
 		CampaignAds:     &AdCampaignAdsService{client: c},
 		Comments:        &AdCommentsService{client: c},
@@ -286,6 +287,33 @@ type AdMetaSettings struct {
 	BudgetLevel string `json:"budget_level,omitempty"`
 }
 
+// AdMicrosoftKeyword is one keyword of a Microsoft Search campaign. Match is
+// "broad" (default), "phrase" or "exact"; a negative keyword takes "phrase"
+// (default) or "exact" (Microsoft has no broad negatives).
+type AdMicrosoftKeyword struct {
+	Text  string `json:"text"`
+	Match string `json:"match,omitempty"`
+}
+
+// AdMicrosoftSearchSettings are the keywords of a Microsoft Search campaign:
+// 1 to 200 keywords and at most 200 negative keywords (on the campaign),
+// each at most 100 characters.
+type AdMicrosoftSearchSettings struct {
+	Keywords         []AdMicrosoftKeyword `json:"keywords,omitempty"`
+	NegativeKeywords []AdMicrosoftKeyword `json:"negative_keywords,omitempty"`
+	// SearchPartners also shows the ads on Microsoft's search partner sites.
+	SearchPartners *bool `json:"search_partners,omitempty"`
+}
+
+// AdMicrosoftSettings is the Microsoft campaign kind: "audience" (default,
+// picture ads on MSN, Outlook and Edge) or "search" (keywords and responsive
+// search ads on Bing search results; goal traffic, bidding lowest_cost only,
+// places as the only targeting).
+type AdMicrosoftSettings struct {
+	Kind   string                     `json:"kind,omitempty"`
+	Search *AdMicrosoftSearchSettings `json:"search,omitempty"`
+}
+
 // AdNetworkSettings are the settings of one network: AdDraftPlatform.Settings
 // on a draft, Settings on Ads.Update (while the campaign is a draft).
 // AdNetworkCapabilities.Settings lists the keys each network reads.
@@ -295,9 +323,10 @@ type AdNetworkSettings struct {
 	Calls        *AdCallsSettings        `json:"calls,omitempty"`
 	// LeadFormID is the network's lead form id (AdLeadForm.ExternalID),
 	// goal lead_generation.
-	LeadFormID string            `json:"lead_form_id,omitempty"`
-	Google     *AdGoogleSettings `json:"google,omitempty"`
-	Meta       *AdMetaSettings   `json:"meta,omitempty"`
+	LeadFormID string               `json:"lead_form_id,omitempty"`
+	Google     *AdGoogleSettings    `json:"google,omitempty"`
+	Microsoft  *AdMicrosoftSettings `json:"microsoft,omitempty"`
+	Meta       *AdMetaSettings      `json:"meta,omitempty"`
 }
 
 // AdMediaRef points at a file in the ad account's library (Ads.Media): Meta
@@ -331,14 +360,34 @@ type AdTikTokAdFields struct {
 	MediaRef      *AdMediaRef `json:"media_ref,omitempty"`
 }
 
-// AdResponsiveSearchAd is a Google Search ad (AdDraftAd.Network["google"]
-// key "responsive_search_ad"): 3 to 15 headlines, 2 to 4 descriptions.
+// AdResponsiveSearchAd is a Google or Microsoft Search ad
+// (AdDraftAd.Network["google"] or ["microsoft"], key "responsive_search_ad"):
+// 3 to 15 headlines, 2 to 4 descriptions. Microsoft: headlines of 30,
+// descriptions of 90, paths of 15 without "/", at most 3 ads per campaign.
 type AdResponsiveSearchAd struct {
 	Headlines    []string `json:"headlines,omitempty"`
 	Descriptions []string `json:"descriptions,omitempty"`
 	Path1        string   `json:"path1,omitempty"`
 	Path2        string   `json:"path2,omitempty"`
 	FinalURL     string   `json:"final_url,omitempty"`
+}
+
+// AdMicrosoftAdFields are the Microsoft extras of one ad
+// (AdDraftAd.Network["microsoft"]). BusinessName (25) is required on
+// Audience ads; Logo is an optional square picture of 128 px or more;
+// ResponsiveSearchAd is the ad of a Search campaign.
+type AdMicrosoftAdFields struct {
+	BusinessName       string                `json:"business_name,omitempty"`
+	LongHeadline       string                `json:"long_headline,omitempty"`
+	Logo               *AdLogo               `json:"logo,omitempty"`
+	ResponsiveSearchAd *AdResponsiveSearchAd `json:"responsive_search_ad,omitempty"`
+}
+
+// AdLogo is a square logo picture by URL.
+type AdLogo struct {
+	URL    string `json:"url"`
+	Width  int    `json:"width,omitempty"`
+	Height int    `json:"height,omitempty"`
 }
 
 // AdCampaignTargeting is a campaign's targeting with the network's own part.
@@ -378,13 +427,25 @@ type AdTreeNode struct {
 	StartAt    *string    `json:"start_at"`
 	EndAt      *string    `json:"end_at"`
 	Metrics    *AdMetrics `json:"metrics"`
-	// Review and Creative are set on ads.
+	// Review and Creative are set on ads (ChatGPT's Creative also has
+	// "type").
 	Review   *AdReview      `json:"review,omitempty"`
 	Creative map[string]any `json:"creative,omitempty"`
+	// ServingIssues (ChatGPT, openai) is what keeps the object from running,
+	// as OpenAI reports it; Targeting (ChatGPT campaigns) is the targeting
+	// in short (countries, locations, platforms, audiences).
+	ServingIssues []AdServingIssue `json:"serving_issues,omitempty"`
+	Targeting     map[string]any   `json:"targeting,omitempty"`
 	// Source is "omnisocials" or "external" (made outside OmniSocials).
 	Source     string       `json:"source,omitempty"`
 	CampaignID *AdID        `json:"campaign_id,omitempty"`
 	Children   []AdTreeNode `json:"children,omitempty"`
+}
+
+// AdServingIssue is one reason an object does not run (ChatGPT).
+type AdServingIssue struct {
+	Code    string  `json:"code"`
+	Message *string `json:"message"`
 }
 
 // AdTree is the Objects.Tree payload.
@@ -1859,8 +1920,9 @@ func (s *AdGoogleService) Recommendations(ctx context.Context, params *AdGoogleP
 }
 
 // Keywords calls `GET /ads/google/keywords`: search keywords and negative
-// keywords (AdAccountID, ExternalCampaignID, ExternalAdSetID). Requires the
-// ads:read scope.
+// keywords (AdAccountID, ExternalCampaignID, ExternalAdSetID). Also for a
+// Microsoft Advertising ad account (the ad set id as the tree gives it,
+// campaign-adgroup). Requires the ads:read scope.
 func (s *AdGoogleService) Keywords(ctx context.Context, params *AdGoogleParams) (*ItemResponse[AdsData], error) {
 	return adsGet[AdsData](ctx, s.client, "/ads/google/keywords", queryOf(params))
 }
@@ -1891,7 +1953,8 @@ func (s *AdGoogleService) AdSchedule(ctx context.Context, adAccountID AdID, exte
 	return adsGet[AdsData](ctx, s.client, "/ads/google/ad-schedule", q)
 }
 
-// Labels calls `GET /ads/google/labels`. Requires the ads:read scope.
+// Labels calls `GET /ads/google/labels`, also of a Microsoft Advertising ad
+// account. Requires the ads:read scope.
 func (s *AdGoogleService) Labels(ctx context.Context, adAccountID AdID) (*ItemResponse[AdsData], error) {
 	return adsGet[AdsData](ctx, s.client, "/ads/google/labels", accountQuery(adAccountID))
 }

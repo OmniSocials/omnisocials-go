@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"reflect"
+	"strings"
 	"sync/atomic"
 	"testing"
 )
@@ -47,7 +48,7 @@ func TestAdsParityServicesAreWired(t *testing.T) {
 	// One method per route of backend/routes/api/v1/adsParity.js.
 	counts := map[string]int{
 		"Objects": 9, "CampaignAds": 5, "Comments": 4, "Targeting": 4, "Audiences": 8,
-		"LeadForms": 6, "Leads": 3, "Conversions": 4, "Insights": 6, "Reports": 3,
+		"LeadForms": 6, "Leads": 3, "Conversions": 9, "Insights": 6, "Reports": 3,
 		"Rules": 11, "Results": 5, "Media": 4, "Previews": 2, "Partnership": 3,
 		"Accounts": 11, "ReachFrequency": 4, "Studies": 2, "BudgetSchedules": 3, "Google": 9,
 	}
@@ -59,8 +60,8 @@ func TestAdsParityServicesAreWired(t *testing.T) {
 		}
 		total += got
 	}
-	if total != 108 {
-		t.Fatalf("expected 108 parity methods, got %d", total)
+	if total != 113 {
+		t.Fatalf("expected 113 parity methods, got %d", total)
 	}
 	if len(AdsWebhookEvents) != 13 {
 		t.Fatalf("expected 13 ads webhook events, got %d", len(AdsWebhookEvents))
@@ -105,12 +106,90 @@ func TestAdsParityRequests(t *testing.T) {
 		t.Fatalf("Audiences.RemoveMembers sent %s %s %s", r.method, r.path, r.rawBody)
 	}
 
+	must(client.Ads.Audiences.AddMembers(ctx, "aud 1", &AdAudienceMembersParams{
+		AdAccountID: 3, Schema: []string{"email"}, Rows: [][]string{{"fake-hash-1"}}, ConsentConfirmed: Bool(true),
+	}))
+	if r := last(); r.method != http.MethodPost || r.path != "/ads/audiences/aud%201/members" ||
+		r.rawBody != `{"ad_account_id":3,"schema":["email"],"rows":[["fake-hash-1"]],"consent_confirmed":true}` {
+		t.Fatalf("Audiences.AddMembers sent %s %s %s", r.method, r.path, r.rawBody)
+	}
+
 	must(client.Ads.Audiences.Create(ctx, &AdAudienceCreateParams{
 		AdAccountID: 3, Name: "Buyers", Kind: "customer_list", CustomerFileSource: "user_provided",
-		Schema: []string{"email"}, Rows: [][]string{{"fake-hash-2"}},
+		Schema: []string{"email"}, Rows: [][]string{{"fake-hash-2"}}, ConsentConfirmed: Bool(true),
 	}))
-	if r := last(); r.body["customer_file_source"] != "user_provided" || r.body["schema"] == nil || r.body["rows"] == nil {
+	if r := last(); r.body["customer_file_source"] != "user_provided" || r.body["schema"] == nil || r.body["rows"] == nil ||
+		r.body["consent_confirmed"] != true {
 		t.Fatalf("Audiences.Create sent %s", r.rawBody)
+	}
+
+	must(client.Ads.Conversions.SendEvents(ctx, &AdConversionEventsParams{
+		AdAccountID: 3, DestinationID: "px1", Events: []map[string]any{{"event_name": "Purchase"}}, Test: true,
+	}))
+	if r := last(); r.method != http.MethodPost || r.path != "/ads/conversions/events" ||
+		r.rawBody != `{"ad_account_id":3,"destination_id":"px1","events":[{"event_name":"Purchase"}],"test":true}` {
+		t.Fatalf("Conversions.SendEvents sent %s %s %s", r.method, r.path, r.rawBody)
+	}
+
+	must(client.Ads.Conversions.SendRouted(ctx, &AdConversionSendParams{
+		Events: []map[string]any{{"event_name": "Purchase", "event_id": "o-1"}},
+	}))
+	if r := last(); r.method != http.MethodPost || r.path != "/ads/conversions/send" ||
+		r.rawBody != `{"events":[{"event_id":"o-1","event_name":"Purchase"}]}` {
+		t.Fatalf("Conversions.SendRouted sent %s %s %s", r.method, r.path, r.rawBody)
+	}
+	must(client.Ads.Conversions.SendRouted(ctx, &AdConversionSendParams{
+		Events: []map[string]any{{"event_name": "Purchase"}}, Test: true,
+	}))
+	if r := last(); r.rawBody != `{"events":[{"event_name":"Purchase"}],"test":true}` {
+		t.Fatalf("Conversions.SendRouted with Test sent %s", r.rawBody)
+	}
+	must(client.Ads.Conversions.ListRoutes(ctx))
+	if r := last(); r.method != http.MethodGet || r.path != "/ads/conversions/routes" || r.query != "" {
+		t.Fatalf("Conversions.ListRoutes sent %s %s?%s", r.method, r.path, r.query)
+	}
+	must(client.Ads.Conversions.SetRoute(ctx, &AdConversionRouteParams{EventName: "Purchase", AdAccountID: 3, DestinationID: "px1"}))
+	if r := last(); r.method != http.MethodPut || r.path != "/ads/conversions/routes" ||
+		r.rawBody != `{"event_name":"Purchase","ad_account_id":3,"destination_id":"px1"}` {
+		t.Fatalf("Conversions.SetRoute sent %s %s %s", r.method, r.path, r.rawBody)
+	}
+	must(client.Ads.Conversions.SetRoute(ctx, &AdConversionRouteParams{EventName: "Purchase", AdAccountID: 3, DestinationID: "px1", NetworkEvent: "CompletePayment"}))
+	if r := last(); r.body["network_event"] != "CompletePayment" {
+		t.Fatalf("Conversions.SetRoute with NetworkEvent sent %s", r.rawBody)
+	}
+	must(client.Ads.Conversions.DeleteRoute(ctx, 42))
+	if r := last(); r.method != http.MethodDelete || r.path != "/ads/conversions/routes/42" || r.rawBody != "" {
+		t.Fatalf("Conversions.DeleteRoute sent %s %s %q", r.method, r.path, r.rawBody)
+	}
+	must(client.Ads.Conversions.Log(ctx, &AdConversionLogParams{Limit: 20, Before: 900}))
+	if r := last(); r.method != http.MethodGet || r.path != "/ads/conversions/log" || r.query != "before=900&limit=20" {
+		t.Fatalf("Conversions.Log sent %s %s?%s", r.method, r.path, r.query)
+	}
+	must(client.Ads.Conversions.Log(ctx, nil))
+	if r := last(); r.query != "" {
+		t.Fatalf("Conversions.Log(nil) sent ?%s", r.query)
+	}
+
+	// The answers decode into their types.
+	var sendReqs []parityRequest
+	sendClient := parityClient(t, &sendReqs, `{"data":{"received":2,"sent":1,"failed":1,"held":0,"events":[{"index":0,"event_name":"Purchase","event_id":"o-1","deliveries":[{"network":"meta","ad_account_id":"7","destination_id":"1234567890","status":"accepted"},{"network":"google","ad_account_id":9,"destination_id":"987654321","status":"failed","reason":"no_match_key","message":"No Google click id, email, phone or IP address: Google cannot match this event to a person."}]},{"index":1,"event_name":"Newsletter","deliveries":[]}],"unrouted":["Newsletter"]}}`)
+	sent, err := sendClient.Ads.Conversions.SendRouted(ctx, &AdConversionSendParams{Events: []map[string]any{{"event_name": "Purchase"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d := sent.Data; d.Sent != 1 || d.Failed != 1 || len(d.Events) != 2 || len(d.Unrouted) != 1 ||
+		d.Events[0].Deliveries[0].AdAccountID != 7 || d.Events[0].Deliveries[1].Reason != "no_match_key" {
+		t.Fatalf("SendRouted answer decoded as %+v", d)
+	}
+	var logReqs []parityRequest
+	logClient := parityClient(t, &logReqs, `{"data":{"next_before":41,"events":[{"id":42,"received_at":"2026-12-10T09:12:01.000Z","event_time":null,"event_name":"Purchase","event_id":"o-1","value":49.5,"currency":"EUR","source":"api","test":false,"deliveries":[{"network":"meta","status":"accepted"}]}]}}`)
+	logged, err := logClient.Ads.Conversions.Log(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d := logged.Data; d.NextBefore == nil || *d.NextBefore != 41 || len(d.Events) != 1 || d.Events[0].Value == nil ||
+		*d.Events[0].Value != 49.5 || d.Events[0].EventTime != nil || d.Events[0].Deliveries[0].Status != "accepted" {
+		t.Fatalf("Log answer decoded as %+v", d)
 	}
 
 	must(client.Ads.Media.Delete(ctx, "v9", &AdMediaRefParams{AdAccountID: 3, Type: "video"}))
@@ -182,6 +261,92 @@ func TestAdsParityRequests(t *testing.T) {
 
 // Every parity call that can start or raise spend is sent exactly once after
 // a 5xx: the first attempt may have gone through.
+// Results per ad: ad_id and utm_content on a row, the ad_id filter, and
+// main on a metric.
+func TestAdResultsPerAd(t *testing.T) {
+	var requests []parityRequest
+	client := parityClient(t, &requests, `{"data":{}}`)
+	ctx := context.Background()
+
+	rows := []AdResultRow{
+		{Day: "2026-12-09", Metric: "booked_calls", Value: 3, UTMContent: "1042"},
+		{Day: "2026-12-09", Metric: "revenue", Value: 1200, AdID: 1042},
+	}
+	if _, err := client.Ads.Results.Upload(ctx, rows); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(requests[0].rawBody, `"utm_content":"1042"`) || !strings.Contains(requests[0].rawBody, `"ad_id":1042`) {
+		t.Fatalf("unexpected upload body: %s", requests[0].rawBody)
+	}
+	if strings.Count(requests[0].rawBody, `"ad_id"`) != 1 {
+		t.Fatalf("a row without an ad must leave ad_id out: %s", requests[0].rawBody)
+	}
+	if _, err := client.Ads.Results.List(ctx, &AdResultListParams{AdID: 1042}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.Ads.Results.Totals(ctx, &AdResultListParams{AdID: 1042, From: "2026-12-01"}); err != nil {
+		t.Fatal(err)
+	}
+	if requests[1].query != "ad_id=1042" || requests[2].query != "ad_id=1042&from=2026-12-01" {
+		t.Fatalf("unexpected queries: %q, %q", requests[1].query, requests[2].query)
+	}
+	if _, err := client.Ads.Results.PutMetric(ctx, "booked_calls", &AdResultMetricParams{Label: "Booked calls", Main: Bool(true)}); err != nil {
+		t.Fatal(err)
+	}
+	if got := requests[3].rawBody; got != `{"label":"Booked calls","main":true}` {
+		t.Fatalf("unexpected metric body: %s", got)
+	}
+}
+
+// Second chance: copies of ads with little spend in a new draft. The body
+// leaves the optional fields out, and the answers decode into their types.
+func TestAdsSecondChance(t *testing.T) {
+	var requests []parityRequest
+	client := parityClient(t, &requests, `{"data":{"group_id":"g-2","name":"Spring · second chance","objective":"traffic","status":"draft","can_launch":true,"budget":{"type":"daily","amount":10,"currency":"EUR"},"schedule":{"duration_days":7},"second_chance":{"from_campaign_id":"7","from_name":"Spring","ad_count":2,"keep_engagement":true,"originals_paused_at":null},"targeting":{},"ads":[],"campaigns":[],"review_url":"https://app.omnisocials.com/ads/create?group=g-2"}}`)
+	ctx := context.Background()
+
+	res, err := client.Ads.SecondChance(ctx, 7, &AdSecondChanceParams{AdIDs: []AdID{812, 815}, DailyAmount: 10, KeepEngagement: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := requests[0]; r.method != http.MethodPost || r.path != "/ads/campaigns/7/second-chance" ||
+		r.rawBody != `{"ad_ids":[812,815],"daily_amount":10,"keep_engagement":true}` {
+		t.Fatalf("SecondChance sent %s %s %s", r.method, r.path, r.rawBody)
+	}
+	if sc := res.Data.SecondChance; sc == nil || sc.FromCampaignID != 7 || sc.AdCount != 2 || !sc.KeepEngagement ||
+		sc.OriginalsPausedAt != nil || res.Data.ReviewURL == "" {
+		t.Fatalf("SecondChance answer decoded as %+v", res.Data)
+	}
+	if _, err := client.Ads.SecondChance(ctx, 7, &AdSecondChanceParams{
+		AdIDs: []AdID{812}, DailyAmount: 12.5, StartAt: "2026-12-12T08:00:00Z", DurationDays: 7,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if r := requests[1]; r.rawBody != `{"ad_ids":[812],"daily_amount":12.5,"start_at":"2026-12-12T08:00:00Z","duration_days":7}` {
+		t.Fatalf("SecondChance with StartAt sent %s", r.rawBody)
+	}
+
+	// GET /ads/campaigns/{id} carries the hint and the copies; each ad its mark.
+	var campaign AdCampaign
+	if err := json.Unmarshal([]byte(`{"id":"7","name":"Spring","platform":"meta","campaign_type":"campaign","status":"active","second_chance":null,
+		"second_chance_hint":{"days":4,"share":0.05,"total_spend":120.5,"currency":"EUR","ad_ids":[812,813],"ads":[{"pair_key":"k1","ad_ids":[812,813],"name":"Hook B","spend":2.1,"share":0.017}]},
+		"second_chances":[{"campaign_id":"9","group_id":"g-2","name":"Spring · second chance","status":"active","started":true,"ad_ids":[815],"paused_at":"2026-12-11T09:00:00.000Z"}]}`), &campaign); err != nil {
+		t.Fatal(err)
+	}
+	if h := campaign.SecondChanceHint; campaign.SecondChance != nil || h == nil || h.Days != 4 || len(h.AdIDs) != 2 ||
+		h.Ads[0].PairKey != "k1" || h.Ads[0].Share != 0.017 || len(campaign.SecondChances) != 1 ||
+		campaign.SecondChances[0].CampaignID != 9 || !campaign.SecondChances[0].Started || campaign.SecondChances[0].PausedAt == nil {
+		t.Fatalf("campaign decoded as %+v", campaign)
+	}
+	var ad AdCampaignAd
+	if err := json.Unmarshal([]byte(`{"id":"815","kind":"creative","status":"paused","review":{"status":null,"reasons":[]},"second_chance":{"group_id":"g-2","campaign_id":9,"paused_at":null}}`), &ad); err != nil {
+		t.Fatal(err)
+	}
+	if sc := ad.SecondChance; sc == nil || sc.GroupID != "g-2" || sc.CampaignID == nil || *sc.CampaignID != 9 || sc.PausedAt != nil {
+		t.Fatalf("ad decoded as %+v", ad)
+	}
+}
+
 func TestAdsParityMoneyCallsAreNotRetriedAfter5xx(t *testing.T) {
 	var calls atomic.Int32
 	client := newTestClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

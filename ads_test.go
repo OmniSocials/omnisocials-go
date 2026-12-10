@@ -164,6 +164,244 @@ func TestAdsLaunchPerCampaignAmounts(t *testing.T) {
 	}
 }
 
+// schedule.start_at has three states on the wire: left out keeps the planned
+// start, a string sets it, null removes it. The answer reads it back.
+func TestAdDraftScheduleStartAt(t *testing.T) {
+	var schedules []string
+	answer := `{"data":{"group_id":"g-1","schedule":{"duration_days":7,"start_at":"2026-12-10T12:00:00.000Z"}}}`
+	client := newTestClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		data, _ := io.ReadAll(r.Body)
+		var body map[string]json.RawMessage
+		if err := json.Unmarshal(data, &body); err != nil {
+			t.Errorf("request body is not JSON: %s", data)
+		}
+		schedules = append(schedules, string(body["schedule"]))
+		fmt.Fprint(w, answer)
+	}))
+	ctx := context.Background()
+
+	params := testAdDraftParams()
+	params.Schedule = &AdDraftSchedule{DurationDays: Int(7), StartAt: "2026-12-10T07:00:00-05:00"}
+	created, err := client.Ads.Drafts.Create(ctx, params)
+	if err != nil {
+		t.Fatalf("Ads.Drafts.Create: %v", err)
+	}
+	if got, ok := created.Data.Schedule.StartAt.(string); !ok || got != "2026-12-10T12:00:00.000Z" {
+		t.Fatalf("unexpected start_at in the answer: %#v", created.Data.Schedule.StartAt)
+	}
+
+	params.Schedule = &AdDraftSchedule{DurationDays: Int(7)}
+	if _, err := client.Ads.Drafts.Update(ctx, "g-1", params); err != nil {
+		t.Fatalf("Ads.Drafts.Update (keep): %v", err)
+	}
+	params.Schedule = &AdDraftSchedule{DurationDays: Int(7), StartAt: Null}
+	answer = `{"data":{"group_id":"g-1","schedule":{"duration_days":7,"start_at":null}}}`
+	removed, err := client.Ads.Drafts.Update(ctx, "g-1", params)
+	if err != nil {
+		t.Fatalf("Ads.Drafts.Update (remove): %v", err)
+	}
+	if removed.Data.Schedule.StartAt != nil {
+		t.Fatalf("expected a nil start_at, got %#v", removed.Data.Schedule.StartAt)
+	}
+
+	want := []string{
+		`{"duration_days":7,"start_at":"2026-12-10T07:00:00-05:00"}`,
+		`{"duration_days":7}`,
+		`{"duration_days":7,"start_at":null}`,
+	}
+	if !reflect.DeepEqual(schedules, want) {
+		t.Fatalf("schedule bodies:\n got  %q\n want %q", schedules, want)
+	}
+}
+
+// tracking_tags: nil leaves the key out (keeps the draft's choice), a bool
+// is sent as is. The answer reads it back.
+func TestAdDraftTrackingTags(t *testing.T) {
+	var sent []string
+	answer := `{"data":{"group_id":"g-1","tracking_tags":false}}`
+	client := newTestClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		data, _ := io.ReadAll(r.Body)
+		var body map[string]json.RawMessage
+		if err := json.Unmarshal(data, &body); err != nil {
+			t.Errorf("request body is not JSON: %s", data)
+		}
+		sent = append(sent, string(body["tracking_tags"]))
+		fmt.Fprint(w, answer)
+	}))
+	ctx := context.Background()
+
+	params := testAdDraftParams()
+	params.TrackingTags = Bool(false)
+	created, err := client.Ads.Drafts.Create(ctx, params)
+	if err != nil {
+		t.Fatalf("Ads.Drafts.Create: %v", err)
+	}
+	if created.Data.TrackingTags == nil || *created.Data.TrackingTags {
+		t.Fatalf("expected tracking_tags false in the answer, got %#v", created.Data.TrackingTags)
+	}
+	params.TrackingTags = nil
+	if _, err := client.Ads.Drafts.Update(ctx, "g-1", params); err != nil {
+		t.Fatalf("Ads.Drafts.Update (keep): %v", err)
+	}
+	if want := []string{"false", ""}; !reflect.DeepEqual(sent, want) {
+		t.Fatalf("tracking_tags bodies:\n got  %q\n want %q", sent, want)
+	}
+}
+
+// batch_id (2026-12-10): Create sends it when set and reads the review back;
+// an empty BatchID leaves the key out; Update never sends it.
+func TestAdDraftBatchID(t *testing.T) {
+	var sent []string
+	answer := `{"data":{"group_id":"g-2","batch_id":"0b7d4c1e-5a2f-4e8b-9c3d-7f6a5e4d3c2b","batch_review_url":"https://app.omnisocials.com/ads/drafts/batch/0b7d4c1e-5a2f-4e8b-9c3d-7f6a5e4d3c2b"}}`
+	client := newTestClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		data, _ := io.ReadAll(r.Body)
+		var body map[string]json.RawMessage
+		if err := json.Unmarshal(data, &body); err != nil {
+			t.Errorf("request body is not JSON: %s", data)
+		}
+		sent = append(sent, string(body["batch_id"]))
+		fmt.Fprint(w, answer)
+	}))
+	ctx := context.Background()
+
+	params := testAdDraftParams()
+	if _, err := client.Ads.Drafts.Create(ctx, params); err != nil {
+		t.Fatalf("Ads.Drafts.Create (first): %v", err)
+	}
+	params.BatchID = "0b7d4c1e-5a2f-4e8b-9c3d-7f6a5e4d3c2b"
+	created, err := client.Ads.Drafts.Create(ctx, params)
+	if err != nil {
+		t.Fatalf("Ads.Drafts.Create (in the review): %v", err)
+	}
+	if created.Data.BatchID == nil || *created.Data.BatchID != params.BatchID {
+		t.Fatalf("expected batch_id in the answer, got %#v", created.Data.BatchID)
+	}
+	if created.Data.BatchReviewURL == nil || !strings.HasSuffix(*created.Data.BatchReviewURL, "/ads/drafts/batch/"+params.BatchID) {
+		t.Fatalf("expected batch_review_url in the answer, got %#v", created.Data.BatchReviewURL)
+	}
+	if _, err := client.Ads.Drafts.Update(ctx, "g-2", params); err != nil {
+		t.Fatalf("Ads.Drafts.Update: %v", err)
+	}
+	if params.BatchID == "" {
+		t.Fatal("Update must not change the caller's params")
+	}
+	want := []string{"", `"0b7d4c1e-5a2f-4e8b-9c3d-7f6a5e4d3c2b"`, ""}
+	if !reflect.DeepEqual(sent, want) {
+		t.Fatalf("batch_id bodies:\n got  %q\n want %q", sent, want)
+	}
+}
+
+// ad_sets (2026-12-10): AdSets goes out with each set's name, amounts and
+// ads, the empty flat Ads is left out, and the answer reads the sets back
+// with set_key and set_name on each campaign. The flat form keeps "ads".
+func TestAdDraftAdSets(t *testing.T) {
+	var bodies []map[string]json.RawMessage
+	answer := `{"data":{"group_id":"g-3","name":"Autumn sale","objective":"traffic","status":"draft",
+		"budget":{"type":"daily","amount":10,"currency":"EUR"},"schedule":{"duration_days":null},
+		"targeting":{"countries":["NL"]},
+		"ads":[{"key":"a1","media":[],"primary_text":"30% off","link":"https://example.com"}],
+		"ad_sets":[
+			{"key":"5f0c2d1e-0000-4000-8000-000000000001","name":"Price","position":0,"budget_amount":10,"budget_amounts":null,
+				"ads":[{"key":"a1","media":[],"primary_text":"30% off","link":"https://example.com"}],"campaign_ids":["41"]},
+			{"key":"5f0c2d1e-0000-4000-8000-000000000002","name":"Story","position":1,"budget_amount":15,"budget_amounts":{"tiktok":20},
+				"ads":[{"key":"a2","media":[],"primary_text":"How Anna found her coat","link":"https://example.com"}],"campaign_ids":["42","43"]}],
+		"campaigns":[
+			{"id":"41","platform":"meta","set_key":"5f0c2d1e-0000-4000-8000-000000000001","set_name":"Price","status":"draft","editable":true,
+				"readiness":{"ready":true,"issues":[],"ads":[]}},
+			{"id":"42","platform":"meta","set_key":"5f0c2d1e-0000-4000-8000-000000000002","set_name":"Story","status":"draft","editable":true,
+				"readiness":{"ready":true,"issues":[],"ads":[]}}],
+		"review_url":"https://app.omnisocials.com/ads/create/g-3"}}`
+	client := newTestClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		data, _ := io.ReadAll(r.Body)
+		var body map[string]json.RawMessage
+		if err := json.Unmarshal(data, &body); err != nil {
+			t.Errorf("request body is not JSON: %s", data)
+		}
+		bodies = append(bodies, body)
+		fmt.Fprint(w, answer)
+	}))
+	ctx := context.Background()
+
+	params := testAdDraftParams()
+	sets := []AdDraftAdSet{
+		{Name: "Price", BudgetAmount: 10, Ads: params.Ads},
+		{Key: "5f0c2d1e-0000-4000-8000-000000000002", Name: "Story", BudgetAmounts: map[string]float64{"tiktok": 20},
+			Ads: []AdDraftAd{{Media: []AdMediaFile{}, PrimaryText: "How Anna found her coat", Link: "https://example.com"}}},
+	}
+	params.Ads = nil
+	params.AdSets = sets
+	created, err := client.Ads.Drafts.Create(ctx, params)
+	if err != nil {
+		t.Fatalf("Ads.Drafts.Create: %v", err)
+	}
+	if len(created.Data.AdSets) != 2 {
+		t.Fatalf("expected 2 ad sets in the answer, got %#v", created.Data.AdSets)
+	}
+	story := created.Data.AdSets[1]
+	if story.Name != "Story" || story.Position != 1 || story.BudgetAmount == nil || *story.BudgetAmount != 15 ||
+		story.BudgetAmounts["tiktok"] != 20 || !reflect.DeepEqual(story.CampaignIDs, []AdID{42, 43}) || len(story.Ads) != 1 {
+		t.Fatalf("unexpected second ad set: %+v", story)
+	}
+	if created.Data.AdSets[0].BudgetAmounts != nil {
+		t.Fatalf("expected nil budget_amounts on the first set, got %#v", created.Data.AdSets[0].BudgetAmounts)
+	}
+	campaign := created.Data.Campaigns[1]
+	if campaign.SetKey != story.Key || campaign.SetName == nil || *campaign.SetName != "Story" {
+		t.Fatalf("unexpected campaign set: %+v", campaign)
+	}
+
+	// The flat form still sends "ads" and no "ad_sets".
+	if _, err := client.Ads.Drafts.Update(ctx, "g-3", testAdDraftParams()); err != nil {
+		t.Fatalf("Ads.Drafts.Update: %v", err)
+	}
+
+	if len(bodies) != 2 {
+		t.Fatalf("expected 2 requests, got %d", len(bodies))
+	}
+	if _, ok := bodies[0]["ads"]; ok {
+		t.Fatalf("expected no flat ads next to ad_sets, got %s", bodies[0]["ads"])
+	}
+	var sentSets []map[string]any
+	if err := json.Unmarshal(bodies[0]["ad_sets"], &sentSets); err != nil || len(sentSets) != 2 {
+		t.Fatalf("ad_sets body: %s (%v)", bodies[0]["ad_sets"], err)
+	}
+	if _, ok := sentSets[0]["key"]; ok || sentSets[0]["name"] != "Price" || sentSets[0]["budget_amount"] != float64(10) {
+		t.Fatalf("first ad set body: %#v", sentSets[0])
+	}
+	if _, ok := sentSets[0]["budget_amounts"]; ok {
+		t.Fatalf("expected no budget_amounts on the first set: %#v", sentSets[0])
+	}
+	if sentSets[1]["key"] != "5f0c2d1e-0000-4000-8000-000000000002" || sentSets[1]["budget_amounts"].(map[string]any)["tiktok"] != float64(20) {
+		t.Fatalf("second ad set body: %#v", sentSets[1])
+	}
+	if _, ok := sentSets[1]["budget_amount"]; ok {
+		t.Fatalf("expected no budget_amount on the second set: %#v", sentSets[1])
+	}
+	if _, ok := bodies[1]["ad_sets"]; ok {
+		t.Fatalf("expected no ad_sets on a flat update, got %s", bodies[1]["ad_sets"])
+	}
+	if _, ok := bodies[1]["ads"]; !ok {
+		t.Fatal("expected the flat ads on a flat update")
+	}
+}
+
+// A campaign of a draft with ad sets reads its set (GET /ads/campaigns/:id).
+func TestAdCampaignSetFields(t *testing.T) {
+	client := newTestClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"data":{"id":"42","name":"Autumn sale · Story","platform":"meta","campaign_type":"campaign","status":"draft",
+			"group_id":"g-3","set_key":"5f0c2d1e-0000-4000-8000-000000000002","set_name":"Story","set_position":1}}`)
+	}))
+	got, err := client.Ads.Get(context.Background(), 42)
+	if err != nil {
+		t.Fatalf("Ads.Get: %v", err)
+	}
+	c := got.Data
+	if c.GroupID == nil || *c.GroupID != "g-3" || c.SetKey == nil || *c.SetKey != "5f0c2d1e-0000-4000-8000-000000000002" ||
+		c.SetName == nil || *c.SetName != "Story" || c.SetPosition == nil || *c.SetPosition != 1 {
+		t.Fatalf("unexpected campaign: %+v", c)
+	}
+}
+
 // A call that can start or raise ad spend may have gone through when the API
 // answers 5xx, so it is sent exactly once.
 func TestAdsMoneyCallsAreNotRetriedAfter5xx(t *testing.T) {

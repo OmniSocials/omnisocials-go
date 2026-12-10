@@ -331,7 +331,7 @@ On update, a `*omnisocials.DiscordPostOptionsUpdate` merges into the stored opti
 
 ### Chained threads (X, Bluesky, Mastodon, Threads)
 
-Provide 2 to 25 `ThreadParts` to publish a chained thread instead of a single tweet. Each part is capped at 280 characters (25,000 for X Premium/Premium+ accounts) and can carry its own media. The same `ThreadPart` shape works for `Bluesky` (300 chars per part), `Mastodon` (500 chars per part) and `Threads` (Meta Threads: 2 to 25 parts, 500 characters per part, up to 10 media per part; parts after the first publish as replies to the previous part, and the Threads caption is taken from part 1).
+Provide 2 to 25 `ThreadParts` to publish a chained thread instead of a single tweet. Each part is capped at 280 characters (25,000 for X Premium/Premium+ accounts) and can carry its own media. The same `ThreadPart` shape works for `Bluesky` (300 chars per part), `Mastodon` (500 chars per part) and `Threads` (Meta Threads: 2 to 25 parts, 500 characters per part, up to 20 media per part; parts after the first publish as replies to the previous part, and the Threads caption is taken from part 1).
 
 ```go
 _, err = client.Posts.Create(ctx, &omnisocials.PostCreateParams{
@@ -630,6 +630,58 @@ _, err = client.Posts.Create(ctx, &omnisocials.PostCreateParams{
 })
 ```
 
+## Saved texts
+
+Save a first comment or a DM once under a name, and pick it again later (the Saved menu next to the field in the app). Uses the `posts:read` / `posts:write` scopes; what a key reads follows its creator's role: one that may create posts reads both kinds, one with only the inbox reads DMs, a client none.
+
+```go
+dm, err := client.SavedTexts.Create(ctx, &omnisocials.SavedTextCreateParams{
+	Kind:   "dm", // or "first_comment"
+	Name:   "Guide DM",
+	Text:   "Here's the guide. Tap the button below.",
+	Button: &omnisocials.SavedTextButton{Title: "Get the guide", URL: "https://example.com/guide"}, // DM only
+})
+
+dms, err := client.SavedTexts.List(ctx, &omnisocials.SavedTextListParams{Kind: "dm"}) // nil for both kinds
+_, err = client.SavedTexts.Get(ctx, dm.Data.ID)
+_, err = client.SavedTexts.Update(ctx, dm.Data.ID, &omnisocials.SavedTextUpdateParams{
+	Name: "Guide", // a field you leave empty keeps its value
+})
+_, err = client.SavedTexts.Update(ctx, dm.Data.ID, &omnisocials.SavedTextUpdateParams{
+	RemoveButton: true, // sends "button": null
+})
+err = client.SavedTexts.Delete(ctx, dm.Data.ID)
+```
+
+A first comment holds 2,200 characters and a DM 1,000 (640 with a button); a longer text is refused, never cut. Using a saved text copies it: pass `Text` as a channel's first comment on `Posts.Create`, or as `Actions.DM.Text` of an automation with `Button` as `Actions.DM.Button`.
+
+## Calendar notes and manual posts
+
+A manual post is a placeholder on the calendar for a post your team makes by hand in a network's own app, for a format or a network OmniSocials does not publish (a Story with a poll, a WhatsApp status). OmniSocials never publishes it: with a time, the maker gets a notice in the app's bell at that time, and someone marks it as posted. A plain note on a day is `Kind: "note"` (the default). Uses the `posts:read` / `posts:write` scopes.
+
+```go
+note, err := client.CalendarNotes.Create(ctx, &omnisocials.CalendarNoteCreateParams{
+	Kind:     "manual_post",
+	Title:    "Poll: which colour next?",
+	Date:     "2026-12-12",
+	Time:     "18:00", // HH:MM in Timezone; leave it out for the day only
+	Timezone: "Europe/Amsterdam",
+	Channels: []string{"instagram", "whatsapp"},
+	Format:   "Story with a poll",
+})
+
+// What still waits to be posted (its time passed, nobody marked it as posted).
+due, err := client.CalendarNotes.List(ctx, &omnisocials.CalendarNoteListParams{State: "due"})
+fmt.Println(len(due.Data), due.Timezone)
+
+_, err = client.CalendarNotes.Update(ctx, note.Data.ID, &omnisocials.CalendarNoteUpdateParams{
+	Posted:    omnisocials.Bool(true),
+	PostedURL: "https://www.instagram.com/stories/omnisocials/1234567890",
+})
+// Time: omnisocials.Null makes it day-only (Color: omnisocials.Null puts the default colour back);
+// Posted: omnisocials.Bool(false) undoes "posted".
+```
+
 ## Post tags
 
 Tags are your own labels for posts, such as a hook style or a format, to filter and compare posts in Analytics. They never go to a platform. Uses the `posts:read` / `posts:write` scopes (`Analytics.Tags` needs `analytics:read`).
@@ -888,6 +940,45 @@ if err != nil {
 // A draft spends nothing. The person checks it and starts it in OmniSocials:
 fmt.Println("Check and start your ad:", draft.Data.ReviewURL)
 ```
+
+To plan the start, set `StartAt` on the schedule: a date and time with its offset (ISO 8601), at most 90 days ahead, for example `&omnisocials.AdDraftSchedule{DurationDays: omnisocials.Int(7), StartAt: "2026-12-10T07:00:00-05:00"}`. The person still starts the draft in OmniSocials; from then on the networks wait for that time, and a time that has passed by then starts at once. Google and Microsoft start on that day in the ad account's time zone. On `Ads.Drafts.Update` leave `StartAt` nil to keep the planned start, or set `omnisocials.Null` to remove it. The draft answers `Schedule.StartAt` as a UTC string, or nil when it starts as soon as the person starts it.
+
+Every new ad gets tracking tags on its link when it starts: `utm_source` (the network), `utm_medium=paid`, `utm_campaign` (the OmniSocials campaign id) and `utm_content` (the OmniSocials ad id). Your own `utm_*` on the link win, key by key; boosts and ads that already run are never tagged, and a link that would pass the network's length limit stays untagged. `TrackingTags: omnisocials.Bool(false)` switches them off for a draft; nil keeps the draft's choice (a new draft: on). With the tags on, upload the results your site records per ad: `client.Ads.Results.Upload(ctx, []omnisocials.AdResultRow{{Day: "2026-12-01", Metric: "qualified_leads", Value: 3, UTMContent: "4812"}})` (or `AdID`; a `UTMContent` that is not one of your ad ids falls back to the row's campaign fields). `AdResultListParams` takes `AdID` for `List` and `Totals`, and `AdResultMetricParams{Main: omnisocials.Bool(true)}` picks the main result.
+
+Several drafts for one task (one campaign idea in three versions, one ad per network): the first `Ads.Drafts.Create` answers `batch_id` and `batch_review_url`, one page where the person checks every draft of the task and starts them together. Pass that id on the next drafts of the task, `params.BatchID = *draft.Data.BatchID` (nil on a server without reviews), and hand over the one review link instead of each draft's own; only the person starts the review, in OmniSocials; an API key cannot. A `batch_id` that is not a uuid answers `400 validation_error`, an unknown one `404 batch_not_found` and a review that holds 50 drafts `409 batch_full`; a refused `batch_id` makes no draft. Only the create answer carries the two fields, and `Ads.Drafts.Update` never sends `batch_id`.
+
+Several ad sets in one draft (for example two messages, each with its own daily amount): set `AdSets` instead of `Ads`. Each ad set becomes its own campaign on every network of the draft, named "Autumn sale · Price" there; targeting, schedule, goal and networks are shared. A draft holds 1 to 20 ad sets of 1 to 6 ads each.
+
+```go
+tested, err := client.Ads.Drafts.Create(ctx, &omnisocials.AdDraftParams{
+	Name:      "Autumn sale",
+	Objective: "traffic",
+	Platforms: []string{"meta"},
+	Budget:    omnisocials.AdBudget{Amount: 10, Currency: "EUR"},
+	Targeting: omnisocials.AdDraftTargeting{Countries: []string{"NL"}, AutomaticAudience: omnisocials.Bool(true)},
+	AdSets: []omnisocials.AdDraftAdSet{
+		{Name: "Price", BudgetAmount: 10, Ads: []omnisocials.AdDraftAd{{
+			Media:       []omnisocials.AdMediaFile{{URL: "https://example.com/price.jpg", Type: "image"}},
+			PrimaryText: "30% off everything this week",
+			Link:        "https://example.com/sale",
+		}}},
+		{Name: "Story", BudgetAmount: 15, Ads: []omnisocials.AdDraftAd{{
+			Media:       []omnisocials.AdMediaFile{{URL: "https://example.com/story.jpg", Type: "image"}},
+			PrimaryText: "How Anna found her autumn coat",
+			Link:        "https://example.com/sale",
+		}}},
+	},
+})
+if err != nil {
+	log.Fatal(err)
+}
+// The amounts add up: 25 EUR a day on Meta.
+for _, set := range tested.Data.AdSets {
+	fmt.Println(set.Key, set.Name, set.CampaignIDs)
+}
+```
+
+An ad set without an amount takes the draft's `Budget.Amount`, and `BudgetAmounts` (for example `map[string]float64{"tiktok": 20}`) gives it its own amount on one network. Send `Ads` or `AdSets`, not both (`400 validation_error`); an empty `Ads` is left out of the body. Every draft answers `AdSets` (`Key`, `Name`, `Position`, `BudgetAmount`, `BudgetAmounts`, `Ads`, `CampaignIDs`), each entry of `Campaigns` names its `SetKey` and `SetName`, and `Ads` stays the first set's ads. To change a draft with 2 or more ad sets, send every set again as `AdSets` on `Ads.Drafts.Update`, each with the `Key` the draft answered: a set without a known key is new, a set you leave out loses its campaigns that never started, and the flat `Ads` answers `400 validation_error`. When the ad sets have different amounts, `Ads.Drafts.Launch` confirms them with `ConfirmBudgetAmounts` (campaign id to amount). Before the first campaign starts, a draft that would take an ad account past its limit a day answers `400 budget_above_account_limit` with `limit` (`per_day`, `currency`, `total`, `ad_account_id`) and nothing starts. An `AdCampaign` from `Ads.List` or `Ads.Get` carries `SetKey`, `SetName` and `SetPosition`.
 
 With a key that has `ads:spend`, `client.Ads.Drafts.Launch(ctx, draft.Data.GroupID, &omnisocials.AdDraftLaunchParams{ConfirmBudgetAmount: 10})` starts the draft after the person agreed to the amount; Google is skipped with code `start_in_app`. Without `ads:spend` the call answers `403 start_in_app`.
 

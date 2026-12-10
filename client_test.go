@@ -915,6 +915,12 @@ func TestAllServiceMethodsExist(t *testing.T) {
 		// Hashtag sets (5)
 		client.HashtagSets.List, client.HashtagSets.Get, client.HashtagSets.Create,
 		client.HashtagSets.Update, client.HashtagSets.Delete,
+		// Saved texts (5)
+		client.SavedTexts.List, client.SavedTexts.Get, client.SavedTexts.Create,
+		client.SavedTexts.Update, client.SavedTexts.Delete,
+		// Calendar notes (5)
+		client.CalendarNotes.List, client.CalendarNotes.Get, client.CalendarNotes.Create,
+		client.CalendarNotes.Update, client.CalendarNotes.Delete,
 		// Accounts (2)
 		client.Accounts.List, client.Accounts.Get,
 		// Analytics (5)

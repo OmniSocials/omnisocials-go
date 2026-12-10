@@ -546,6 +546,108 @@ type AdBulkStatusResults struct {
 	Results []AdBulkStatusResult `json:"results"`
 }
 
+// AdSecondChanceParams is the body of Ads.SecondChance.
+type AdSecondChanceParams struct {
+	// AdIDs are the ads to copy (AdCampaignAd.ID, or
+	// AdCampaign.SecondChanceHint.AdIDs). Text A and text B of one ad go
+	// together. At most 6 ads.
+	AdIDs []AdID `json:"ad_ids"`
+	// DailyAmount is the new ad set's amount a day in MAJOR units of the
+	// account's currency (10 = 10 EUR). The network minimum applies.
+	DailyAmount float64 `json:"daily_amount"`
+	// StartAt is when the copies start (ISO 8601). Empty = as soon as the
+	// draft starts.
+	StartAt string `json:"start_at,omitempty"`
+	// DurationDays is how many days the copies run. Zero = the source
+	// campaign's.
+	DurationDays int `json:"duration_days,omitempty"`
+	// KeepEngagement (Meta only) makes each copy show the original's post,
+	// so its likes and comments stay.
+	KeepEngagement bool `json:"keep_engagement,omitempty"`
+}
+
+// AdCampaignSecondChance is AdCampaign.SecondChance: set on a campaign made
+// by Ads.SecondChance.
+type AdCampaignSecondChance struct {
+	FromCampaignID AdID    `json:"from_campaign_id"`
+	FromGroupID    *string `json:"from_group_id"`
+	FromName       *string `json:"from_name"`
+	// AdIDs are the original ads.
+	AdIDs []AdID `json:"ad_ids"`
+	// KeepEngagement (Meta): the copies show the original posts.
+	KeepEngagement bool   `json:"keep_engagement"`
+	MadeAt         string `json:"made_at"`
+	// DoneAt is when the originals paused (a copy ran); nil before that.
+	DoneAt *string `json:"done_at,omitempty"`
+}
+
+// AdSecondChanceHint is AdCampaign.SecondChanceHint (Ads.Get only): the
+// ads of a running campaign that got under Share of its spend in the last
+// Days days.
+type AdSecondChanceHint struct {
+	Days  int     `json:"days"`
+	Share float64 `json:"share"`
+	// TotalSpend is the campaign's spend in the window, in major units.
+	TotalSpend float64 `json:"total_spend"`
+	Currency   *string `json:"currency"`
+	// AdIDs are every ad id of the low ads (text A and text B of one ad
+	// both): pass them as AdSecondChanceParams.AdIDs.
+	AdIDs []AdID `json:"ad_ids"`
+	// Ads are the low ads, lowest share first.
+	Ads []AdSecondChanceHintAd `json:"ads"`
+}
+
+// AdSecondChanceHintAd is one ad of AdSecondChanceHint.
+type AdSecondChanceHintAd struct {
+	PairKey string  `json:"pair_key"`
+	AdIDs   []AdID  `json:"ad_ids"`
+	Name    *string `json:"name"`
+	Spend   float64 `json:"spend"`
+	Share   float64 `json:"share"`
+}
+
+// AdSecondChanceCopy is one entry of AdCampaign.SecondChances (Ads.Get
+// only): a second chance made from the campaign's ads.
+type AdSecondChanceCopy struct {
+	CampaignID AdID    `json:"campaign_id"`
+	GroupID    *string `json:"group_id"`
+	Name       string  `json:"name"`
+	Status     string  `json:"status"`
+	// Started is true once the copies reached the network.
+	Started bool `json:"started"`
+	// AdIDs are the original ads.
+	AdIDs []AdID `json:"ad_ids"`
+	// PausedAt is when the originals paused; nil while the copies do not
+	// run yet.
+	PausedAt *string `json:"paused_at"`
+}
+
+// AdDraftSecondChance is AdDraft.SecondChance: set on a draft made by
+// Ads.SecondChance.
+type AdDraftSecondChance struct {
+	FromCampaignID AdID    `json:"from_campaign_id"`
+	FromName       *string `json:"from_name"`
+	// AdCount is how many ads were copied (text A and text B of one ad
+	// count as one).
+	AdCount        int  `json:"ad_count"`
+	KeepEngagement bool `json:"keep_engagement"`
+	// OriginalsPausedAt is when the originals paused (once a copy ran);
+	// nil before that.
+	OriginalsPausedAt *string `json:"originals_paused_at"`
+}
+
+// AdCampaignAdSecondChance is AdCampaignAd.SecondChance: the ad got a
+// second chance.
+type AdCampaignAdSecondChance struct {
+	// GroupID is the draft (Ads.Drafts.Get) that holds the copy.
+	GroupID string `json:"group_id"`
+	// CampaignID is the copies' campaign; nil when unknown.
+	CampaignID *AdID `json:"campaign_id"`
+	// PausedAt is when this ad paused because its copy ran; nil before
+	// that.
+	PausedAt *string `json:"paused_at"`
+}
+
 // AdReview is a network's review verdict: Status "in_review", "approved" or
 // "rejected", with Reasons.
 type AdReview struct {
@@ -576,7 +678,11 @@ type AdCampaignAd struct {
 	Errors       *string               `json:"errors"`
 	Metrics      map[string]any        `json:"metrics"`
 	Creative     *AdCampaignAdCreative `json:"creative"`
-	CreatedAt    *string               `json:"created_at"`
+	// SecondChance is set when the ad got a second chance (Ads.SecondChance):
+	// the draft with its copy, and when this ad paused for it. Nil
+	// otherwise.
+	SecondChance *AdCampaignAdSecondChance `json:"second_chance,omitempty"`
+	CreatedAt    *string                   `json:"created_at"`
 }
 
 // AdCampaignAds is the CampaignAds.List and CampaignAds.Add payload.
@@ -653,6 +759,10 @@ type AdLookalike struct {
 // "user_provided", "partner_provided" or "both") is what the person says.
 // Schema + Rows are optional first members of a customer list (Pinterest
 // needs them); raw values are hashed with SHA-256 before they leave.
+// ConsentConfirmed is required with Rows: Bool(true) only when every person
+// in the rows agreed that their data is used to show them ads, and you accept the network's customer list terms (Google: the Customer Match terms) (explicit
+// consent for people in the EU, the UK and Switzerland). Without it the API
+// answers 400 consent_confirmation_required.
 type AdAudienceCreateParams struct {
 	AdAccountID        AdID         `json:"ad_account_id"`
 	Name               string       `json:"name"`
@@ -662,6 +772,7 @@ type AdAudienceCreateParams struct {
 	CustomerFileSource string       `json:"customer_file_source,omitempty"`
 	Schema             []string     `json:"schema,omitempty"`
 	Rows               [][]string   `json:"rows,omitempty"`
+	ConsentConfirmed   *bool        `json:"consent_confirmed,omitempty"`
 }
 
 // AdAudienceUpdateParams is the body of Audiences.Update.
@@ -676,11 +787,16 @@ type AdAudienceUpdateParams struct {
 // and hashes them with SHA-256 before they leave and stores nothing. At
 // most 10,000 rows. Schema keys: email, phone (with the country code),
 // first_name, last_name, city, state, zip, country, external_id, dob_year,
-// gender, maid.
+// gender, maid. ConsentConfirmed is required to add people, not to remove
+// them: Bool(true) only when every person in the rows agreed that their data
+// is used to show them ads, and you accept the network's customer list terms (Google: the Customer Match terms) (explicit consent for people in the EU, the UK
+// and Switzerland). Without it AddMembers gets 400
+// consent_confirmation_required. Leave it nil for RemoveMembers.
 type AdAudienceMembersParams struct {
-	AdAccountID AdID       `json:"ad_account_id"`
-	Schema      []string   `json:"schema"`
-	Rows        [][]string `json:"rows"`
+	AdAccountID      AdID       `json:"ad_account_id"`
+	Schema           []string   `json:"schema"`
+	Rows             [][]string `json:"rows"`
+	ConsentConfirmed *bool      `json:"consent_confirmed,omitempty"`
 }
 
 // AdAudienceCompany is one company of a company list.
@@ -770,19 +886,173 @@ type AdCustomConversionParams struct {
 	DestinationID string `json:"destination_id"`
 	Event         string `json:"event,omitempty"`
 	URLContains   string `json:"url_contains,omitempty"`
+	// LinkAllCampaigns (LinkedIn only) links the new conversion rule to
+	// every campaign of the ad account, up to 200. LinkedIn counts a
+	// conversion only for the campaigns linked to its rule.
+	LinkAllCampaigns bool `json:"link_all_campaigns,omitempty"`
 }
 
 // AdConversionEventsParams is the body of Conversions.SendEvents: at most
 // 1,000 events. Each event is a map with event_name (required), event_time
 // (ISO date-time or unix seconds), event_id, action_source,
-// event_source_url, value, currency, content_ids, order_id and user (email,
-// phone, external_id, client_ip, client_user_agent, click_ids). Send the raw
-// email and phone: OmniSocials normalizes and SHA-256 hashes them before
-// they leave and stores nothing.
+// event_source_url, value, currency, content_ids, order_id, consent
+// (ad_user_data and ad_personalization: "granted" or "denied"), opt_out (a
+// US state privacy opt-out) and user (email, phone, first_name, last_name,
+// city, state, zip, country, external_id, client_ip, client_user_agent,
+// click_ids). Send the raw email and phone: OmniSocials normalizes and
+// SHA-256 hashes them before they leave and stores nothing. An event a
+// network may not get (consent denied or missing in the EEA, the UK or
+// Switzerland, or an opt-out where the network has no limited data use
+// flag) is not sent and comes back in the answer's held list. Test true =
+// check the events and record none: Google and Pinterest check
+// them on the network (network_checked true in the answer); Meta, TikTok, LinkedIn, X and Snapchat get nothing, only OmniSocials' own checks run
+// (network_checked false). A test answer carries test: true and
+// network_checked.
 type AdConversionEventsParams struct {
 	AdAccountID   AdID             `json:"ad_account_id"`
 	DestinationID string           `json:"destination_id"`
 	Events        []map[string]any `json:"events"`
+	Test          bool             `json:"test,omitempty"`
+}
+
+// AdConversionSendParams is the body of Conversions.SendRouted: at most
+// 1,000 events, the same event maps as AdConversionEventsParams, and no ad
+// account or destination. Each event goes to every network set for its
+// event_name (Conversions.SetRoute). Test true = every network gets the
+// events as a test and records none: Google and Pinterest check them on the
+// network, for the others only OmniSocials checks them (CheckedBy on each
+// delivery).
+type AdConversionSendParams struct {
+	Events []map[string]any `json:"events"`
+	Test   bool             `json:"test,omitempty"`
+}
+
+// AdConversionDelivery is what one network did with one event.
+type AdConversionDelivery struct {
+	// Network is meta, google, tiktok, linkedin, pinterest, x or snapchat.
+	Network       string `json:"network"`
+	AdAccountID   AdID   `json:"ad_account_id,omitempty"`
+	DestinationID string `json:"destination_id,omitempty"`
+	// Status is "accepted", "failed" or "held".
+	Status string `json:"status"`
+	// Reason of a failed delivery: no_match_key (nothing this network can
+	// match on), refused (see Message), conversion_rule_disabled,
+	// not_found ... of a held one: the consent and opt-out reasons of
+	// SendEvents.
+	Reason  string `json:"reason,omitempty"`
+	Message string `json:"message,omitempty"`
+	Test    bool   `json:"test,omitempty"`
+	// CheckedBy (test events) is "network" or "omnisocials".
+	CheckedBy string `json:"checked_by,omitempty"`
+}
+
+// AdConversionSendEvent is one event of the answer of SendRouted.
+type AdConversionSendEvent struct {
+	Index      int                    `json:"index"`
+	EventName  string                 `json:"event_name"`
+	EventID    string                 `json:"event_id,omitempty"`
+	Deliveries []AdConversionDelivery `json:"deliveries"`
+}
+
+// AdConversionSendResult is the answer of Conversions.SendRouted.
+type AdConversionSendResult struct {
+	Received int `json:"received"`
+	// Sent counts deliveries a network accepted (one event to 3 networks = 3).
+	Sent   int `json:"sent"`
+	Failed int `json:"failed"`
+	// Held counts deliveries held for consent or an opt-out.
+	Held   int                     `json:"held"`
+	Events []AdConversionSendEvent `json:"events"`
+	// Unrouted lists the event names with no destination: these events
+	// went nowhere.
+	Unrouted []string `json:"unrouted"`
+	Test     bool     `json:"test,omitempty"`
+}
+
+// AdConversionRoute is one setting of where an event name goes: this name
+// goes to this destination on this network.
+type AdConversionRoute struct {
+	ID        AdID   `json:"id"`
+	EventName string `json:"event_name"`
+	Network   string `json:"network"`
+	AdAccount struct {
+		ID   AdID    `json:"id"`
+		Name *string `json:"name"`
+		// Selected false = the ad account is no longer confirmed: events of
+		// this setting fail until it is set again.
+		Selected bool `json:"selected"`
+	} `json:"ad_account"`
+	Destination struct {
+		ID   string  `json:"id"`
+		Name *string `json:"name"`
+		Kind *string `json:"kind"`
+	} `json:"destination"`
+	// NetworkEvent is the name this network gets when it differs (TikTok
+	// CompletePayment for Purchase); nil = the same name.
+	NetworkEvent *string `json:"network_event"`
+	UpdatedAt    string  `json:"updated_at"`
+}
+
+// AdConversionRouteList is the answer of Conversions.ListRoutes.
+type AdConversionRouteList struct {
+	Routes []AdConversionRoute `json:"routes"`
+}
+
+// AdConversionRouteResult is the answer of Conversions.SetRoute.
+type AdConversionRouteResult struct {
+	Route AdConversionRoute `json:"route"`
+}
+
+// AdConversionRouteParams is the body of Conversions.SetRoute. One
+// destination per event name and network: a second call for the same name
+// and network replaces the first.
+type AdConversionRouteParams struct {
+	// EventName is 1 to 100 characters, matched case-insensitively.
+	EventName   string `json:"event_name"`
+	AdAccountID AdID   `json:"ad_account_id"`
+	// DestinationID is one that Conversions.Destinations lists for the
+	// ad account.
+	DestinationID string `json:"destination_id"`
+	// NetworkEvent is the name this network gets when it differs from
+	// EventName (TikTok CompletePayment for Purchase). Empty = the same name.
+	NetworkEvent string `json:"network_event,omitempty"`
+}
+
+// AdConversionRouteDeleted is the answer of Conversions.DeleteRoute.
+type AdConversionRouteDeleted struct {
+	Deleted int `json:"deleted"`
+}
+
+// AdConversionLogParams is the query of Conversions.Log. Zero values are
+// left out.
+type AdConversionLogParams struct {
+	// Limit is 1 to 200 (default 50).
+	Limit int `url:"limit"`
+	// Before is an event id: only older events (AdConversionLog.NextBefore).
+	Before int64 `url:"before"`
+}
+
+// AdConversionLogEvent is an event sent with SendRouted, kept 30 days
+// without personal data.
+type AdConversionLogEvent struct {
+	ID         AdID     `json:"id"`
+	ReceivedAt string   `json:"received_at"`
+	EventTime  *string  `json:"event_time"`
+	EventName  string   `json:"event_name"`
+	EventID    *string  `json:"event_id"`
+	Value      *float64 `json:"value"`
+	Currency   *string  `json:"currency"`
+	// Source is "api", "mcp" or "app".
+	Source     string                 `json:"source"`
+	Test       bool                   `json:"test"`
+	Deliveries []AdConversionDelivery `json:"deliveries"`
+}
+
+// AdConversionLog is the answer of Conversions.Log, newest first.
+type AdConversionLog struct {
+	Events []AdConversionLogEvent `json:"events"`
+	// NextBefore is the Before of the next page, nil on the last page.
+	NextBefore *int64 `json:"next_before"`
 }
 
 // ---- Insights and reports -------------------------------------------------------------
@@ -921,12 +1191,20 @@ type AdRuleActivityParams struct {
 
 // ---- Results ------------------------------------------------------------------------
 
-// AdResultRow is one day of your own numbers. Name the campaign by
-// CampaignID, ExternalCampaignID + Platform, UTMCampaign or CampaignName.
+// AdResultRow is one day of your own numbers. Name one of your ads by AdID
+// or UTMContent, or the campaign by CampaignID, ExternalCampaignID +
+// Platform, UTMCampaign or CampaignName. An ad wins: the row is stored under
+// the ad and the ad's campaign. An AdID that is not in the workspace answers
+// 404 not_found; UTMContent counts only when it is all digits and one of
+// your ads, else the campaign fields count. A UTMCampaign that is one of
+// your OmniSocials campaign ids links that campaign. The metric names
+// leads_qualified and leads_won are refused (counted from the lead forms).
 type AdResultRow struct {
 	Day                string  `json:"day"`
 	Metric             string  `json:"metric"`
 	Value              float64 `json:"value"`
+	AdID               AdID    `json:"ad_id,omitempty"`
+	UTMContent         string  `json:"utm_content,omitempty"`
 	CampaignID         AdID    `json:"campaign_id,omitempty"`
 	ExternalCampaignID string  `json:"external_campaign_id,omitempty"`
 	Platform           string  `json:"platform,omitempty"`
@@ -935,21 +1213,27 @@ type AdResultRow struct {
 }
 
 // AdResultListParams filters Results.List and Results.Totals (Metric is
-// for List only).
+// for List only). AdID keeps the rows of one ad; each listed row carries
+// ad_id (a string, or null for a row per campaign).
 type AdResultListParams struct {
 	From       string `url:"from"`
 	To         string `url:"to"`
 	CampaignID AdID   `url:"campaign_id"`
+	AdID       AdID   `url:"ad_id"`
 	Metric     string `url:"metric"`
 }
 
 // AdResultMetricParams is the body of Results.PutMetric: Unit "number",
 // "money" or "percent"; Formula uses numbers, + - * / ( ) and spend,
-// impressions, clicks, conversions, leads and results_<key>.
+// impressions, clicks, conversions, leads and results_<key>. Main
+// (omnisocials.Bool(true)) makes it the one result the Campaigns table
+// shows and clears it on every other metric of the workspace. The lead
+// metrics (leads_qualified, leads_won) take only Label and Main.
 type AdResultMetricParams struct {
 	Label   string `json:"label,omitempty"`
 	Unit    string `json:"unit,omitempty"`
 	Formula string `json:"formula,omitempty"`
+	Main    *bool  `json:"main,omitempty"`
 }
 
 // ---- Creative tools -----------------------------------------------------------------
@@ -1191,6 +1475,23 @@ func (s *AdsService) Duplicate(ctx context.Context, id AdID, name string) (*Item
 	return adsSend[AdCampaign](ctx, s.client, http.MethodPost, adCampaignPath(id)+"/duplicate", body, retryAll)
 }
 
+// SecondChance calls `POST /ads/campaigns/:id/second-chance`: give ads that
+// got little spend a second chance. It copies the picked ads (AdIDs, at
+// most 6; text A and text B of one ad go together) of a campaign that ran
+// into a new DRAFT with one ad set and its own DailyAmount (major units).
+// Same network, ad account, goal, audience and settings; new ids and new
+// tracking tags. Nothing spends: the draft starts like any draft
+// (Ads.Drafts.Launch or a person at ReviewURL). Once a copy runs, the
+// originals pause by themselves. Pick the ads from
+// AdCampaign.SecondChanceHint of Ads.Get or any ad of the campaign. The
+// answer is the draft (as Ads.Drafts.Get) with SecondChance and ReviewURL.
+// Errors: 400 validation_error / too_many_ads, 404 ad_not_found, 409
+// already_second_chance / not_started / keep_engagement_unavailable.
+// Requires the ads:write scope and the manage_ads permission.
+func (s *AdsService) SecondChance(ctx context.Context, id AdID, params *AdSecondChanceParams) (*ItemResponse[AdDraft], error) {
+	return adsSend[AdDraft](ctx, s.client, http.MethodPost, adCampaignPath(id)+"/second-chance", jsonBody(params), retryAll)
+}
+
 // ---- AdObjectsService -----------------------------------------------------------------
 
 // Tree calls `GET /ads/accounts/:accountId/tree`: campaigns, ad sets and ads
@@ -1402,7 +1703,9 @@ func (s *AdAudiencesService) Delete(ctx context.Context, audienceID string, adAc
 
 // AddMembers calls `POST /ads/audiences/:audienceId/members`: add people to
 // a customer list. Raw values are hashed with SHA-256 before they leave;
-// nothing is stored. Requires the ads:write scope.
+// nothing is stored. Set ConsentConfirmed to Bool(true) (every person agreed
+// to ads use, and you accept the network's customer list terms such as Google's Customer Match terms), or the API answers 400 consent_confirmation_required.
+// Requires the ads:write scope.
 func (s *AdAudiencesService) AddMembers(ctx context.Context, audienceID string, params *AdAudienceMembersParams) (*ItemResponse[AdsData], error) {
 	return adsSend[AdsData](ctx, s.client, http.MethodPost, "/ads/audiences/"+seg(audienceID)+"/members", jsonBody(params), retryAll)
 }
@@ -1506,9 +1809,49 @@ func (s *AdConversionsService) CreateCustom(ctx context.Context, params *AdCusto
 }
 
 // SendEvents calls `POST /ads/conversions/events`: up to 1,000 conversion
-// events from your server. Requires the ads:write scope.
+// events from your server. Test: true checks the events and records none.
+// Requires the ads:write scope.
 func (s *AdConversionsService) SendEvents(ctx context.Context, params *AdConversionEventsParams) (*ItemResponse[AdsData], error) {
 	return adsSend[AdsData](ctx, s.client, http.MethodPost, "/ads/conversions/events", jsonBody(params), retryAll)
+}
+
+// SendRouted calls `POST /ads/conversions/send`: one call, every network.
+// No ad account or destination: each event goes to every network set for
+// its event_name (SetRoute), and each network gets only its own click ids.
+// The answer lists what each network did per event (Deliveries) and the
+// names with no destination (Unrouted). Same events, hashing, holds and
+// Test as SendEvents. Requires the ads:write scope.
+func (s *AdConversionsService) SendRouted(ctx context.Context, params *AdConversionSendParams) (*ItemResponse[AdConversionSendResult], error) {
+	return adsSend[AdConversionSendResult](ctx, s.client, http.MethodPost, "/ads/conversions/send", jsonBody(params), retryAll)
+}
+
+// ListRoutes calls `GET /ads/conversions/routes`: where each event name
+// goes, per network. Requires the ads:read scope.
+func (s *AdConversionsService) ListRoutes(ctx context.Context) (*ItemResponse[AdConversionRouteList], error) {
+	return adsGet[AdConversionRouteList](ctx, s.client, "/ads/conversions/routes", nil)
+}
+
+// SetRoute calls `PUT /ads/conversions/routes`: events of EventName go to
+// this destination. One per name and network: a second call replaces the
+// first. At most 100 per workspace (400 too_many_routes); a destination the
+// ad account does not have answers 400 unknown_destination. Requires the
+// ads:write scope.
+func (s *AdConversionsService) SetRoute(ctx context.Context, params *AdConversionRouteParams) (*ItemResponse[AdConversionRouteResult], error) {
+	return adsSend[AdConversionRouteResult](ctx, s.client, http.MethodPut, "/ads/conversions/routes", jsonBody(params), retryAll)
+}
+
+// DeleteRoute calls `DELETE /ads/conversions/routes/:routeId`: events of
+// that name no longer go to that network. Requires the ads:write scope.
+func (s *AdConversionsService) DeleteRoute(ctx context.Context, routeID AdID) (*ItemResponse[AdConversionRouteDeleted], error) {
+	return adsDelete[AdConversionRouteDeleted](ctx, s.client, "/ads/conversions/routes/"+seg(routeID.String()), nil)
+}
+
+// Log calls `GET /ads/conversions/log`: the events sent with SendRouted in
+// the last 30 days, newest first, with what each network did. No personal
+// data is kept. Before (AdConversionLog.NextBefore) gives the next page; a
+// nil params lists the newest 50. Requires the ads:read scope.
+func (s *AdConversionsService) Log(ctx context.Context, params *AdConversionLogParams) (*ItemResponse[AdConversionLog], error) {
+	return adsGet[AdConversionLog](ctx, s.client, "/ads/conversions/log", queryOf(params))
 }
 
 // ---- AdInsightsService -------------------------------------------------------------------

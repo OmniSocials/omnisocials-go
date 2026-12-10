@@ -35,7 +35,7 @@ import (
 )
 
 // Version is the SDK version.
-const Version = "0.23.0"
+const Version = "0.24.0"
 
 const (
 	defaultBaseURL    = "https://api.omnisocials.com/v1"
@@ -68,6 +68,12 @@ type Client struct {
 	// HashtagSets covers /hashtag-sets: saved hashtag groups applied to
 	// posts at create time.
 	HashtagSets *HashtagSetsService
+	// SavedTexts covers /saved-texts: first comments and DMs saved once
+	// under a name, to copy into a post or an automation.
+	SavedTexts *SavedTextsService
+	// CalendarNotes covers /calendar/notes: notes on a calendar day and
+	// manual posts (posts the team makes by hand in a network's own app).
+	CalendarNotes *CalendarNotesService
 	// Tags covers /tags: post tags (list, create, update, delete, and
 	// apply to many posts at once). Compare them with Analytics.Tags.
 	Tags *TagsService
@@ -187,6 +193,8 @@ func NewClient(opts ...Option) (*Client, error) {
 	c.Media = &MediaService{client: c}
 	c.Folders = &FoldersService{client: c}
 	c.HashtagSets = &HashtagSetsService{client: c}
+	c.SavedTexts = &SavedTextsService{client: c}
+	c.CalendarNotes = &CalendarNotesService{client: c}
 	c.Tags = &TagsService{client: c}
 	c.ApprovalWorkflows = &ApprovalWorkflowsService{client: c}
 	c.Accounts = &AccountsService{client: c}

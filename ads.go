@@ -188,6 +188,11 @@ type AdAccountInfo struct {
 	BillingOK *bool `json:"billing_ok,omitempty"`
 	// ConnectedWith (ChatGPT, openai) is "api_key" or "oauth".
 	ConnectedWith string `json:"connected_with,omitempty"`
+	// ConversionsEnabledAt (Google and LinkedIn) is when the person turned
+	// on conversions for this ad account (Turn on conversions in Channels).
+	// Customer list members and conversion events on Google, and conversion
+	// events on LinkedIn, need it. Empty = off.
+	ConversionsEnabledAt string `json:"conversions_enabled_at,omitempty"`
 }
 
 // AdAccount is a connected ad account (Ads.ListAccounts).
@@ -195,7 +200,7 @@ type AdAccount struct {
 	// ID is the OmniSocials ad account id (use it as AdAccountID).
 	ID AdID `json:"id"`
 	// Platform is "meta", "pinterest", "tiktok", "linkedin", "x", "google",
-	// "reddit", "openai" (ads in ChatGPT) or "microsoft" (Microsoft Advertising).
+	// "reddit", "snapchat", "openai" (ads in ChatGPT) or "microsoft" (Microsoft Advertising).
 	Platform string `json:"platform"`
 	// ExternalAccountID is the network's own ad account id (Meta act_...).
 	ExternalAccountID string         `json:"external_account_id"`
@@ -252,8 +257,28 @@ type AdCampaign struct {
 	Errors *string `json:"errors,omitempty"`
 	// GroupID is set on a campaign of a "Create an ad" draft: start it with
 	// Ads.Drafts.Launch (a key with ads:spend) or in the app.
-	GroupID      *string `json:"group_id,omitempty"`
+	GroupID *string `json:"group_id,omitempty"`
+	// SetKey is the ad set of its draft (AdDraftSet.Key); the campaigns of
+	// one ad set on other networks share it. Nil for a boost and for a
+	// campaign saved before ad sets (2026-12-10): then the ad set's key is
+	// the GroupID.
+	SetKey *string `json:"set_key,omitempty"`
+	// SetName is the name of that ad set.
+	SetName *string `json:"set_name,omitempty"`
+	// SetPosition is the order of that ad set in its draft (0 = first).
+	SetPosition  *int    `json:"set_position,omitempty"`
 	LastSyncedAt *string `json:"last_synced_at,omitempty"`
+	// SecondChance is set on a campaign made by Ads.SecondChance: the
+	// campaign its ads come from. Nil on every other campaign.
+	SecondChance *AdCampaignSecondChance `json:"second_chance,omitempty"`
+	// SecondChanceHint (Ads.Get only) lists the ads of a running campaign
+	// that got under 5% of its spend in the last 4 days. Nil when no ad
+	// stands out, the campaign does not run, it is a second chance itself,
+	// or it has less than 4 days of history.
+	SecondChanceHint *AdSecondChanceHint `json:"second_chance_hint,omitempty"`
+	// SecondChances (Ads.Get only) are the second chances made from this
+	// campaign's ads.
+	SecondChances []AdSecondChanceCopy `json:"second_chances,omitempty"`
 	// CreatedAt and UpdatedAt arrive in camelCase on a campaign
 	// (`createdAt`, `updatedAt`), unlike AdAccount.CreatedAt.
 	CreatedAt string `json:"createdAt,omitempty"`
@@ -265,7 +290,7 @@ type AdCampaignListParams struct {
 	// Status is one of the AdCampaign statuses.
 	Status string
 	// Platform is "meta", "pinterest", "tiktok", "linkedin", "x", "google",
-	// "reddit", "openai" (ads in ChatGPT) or "microsoft" (Microsoft Advertising).
+	// "reddit", "snapchat", "openai" (ads in ChatGPT) or "microsoft" (Microsoft Advertising).
 	Platform string
 	// CampaignType is "campaign" or "boost".
 	CampaignType string
@@ -663,7 +688,8 @@ type AdDraftAd struct {
 	// Network holds network-only fields, e.g. {"google": {"business_name":
 	// "...", "logo": {"url": "..."}}}, {"meta": AdMetaAdFields{...}},
 	// {"tiktok": AdTikTokAdFields{...}}, {"linkedin": {"lead_form_id":
-	// "..."}}, {"microsoft": AdMicrosoftAdFields{...}} or Google's
+	// "..."}}, {"microsoft": AdMicrosoftAdFields{...}}, {"snapchat":
+	// {"brand_name": "..."}} (32 characters) or Google's
 	// "responsive_search_ad" (AdResponsiveSearchAd).
 	Network        map[string]any    `json:"network,omitempty"`
 	PlacementMedia *AdPlacementMedia `json:"placement_media,omitempty"`
@@ -698,11 +724,23 @@ type AdDraftTargeting struct {
 	Networks map[string]AdNetworkTargeting `json:"networks,omitempty"`
 }
 
-// AdDraftSchedule is how long a draft runs.
+// AdDraftSchedule is how long a draft runs, and when it starts.
 type AdDraftSchedule struct {
 	// DurationDays is the number of days; nil runs the ad until it is
 	// stopped.
 	DurationDays *int `json:"duration_days"`
+	// StartAt is when the ads start. In a request: leave nil to keep the
+	// draft's planned start (on create: no planned start), set a date and
+	// time WITH its offset (ISO 8601 string, for example
+	// "2026-12-10T07:00:00-05:00", at most 90 days ahead) to set it, or
+	// omnisocials.Null to remove it. A date without a time or without an
+	// offset answers 400 validation_error. The draft still starts only when a
+	// person presses Start in OmniSocials; from then on the networks wait for
+	// this time, and a time that has passed by then starts at once. Google
+	// and Microsoft start on that day in the ad account's time zone (no time
+	// of day). In AdDraft (the answer) it is the planned start in UTC as a
+	// string, or nil when the draft starts as soon as the person starts it.
+	StartAt any `json:"start_at,omitempty"`
 }
 
 // AdDraftPlatform is one entry of AdDraftParams.Platforms with its own
@@ -730,9 +768,79 @@ type AdDraftParams struct {
 	// Budget is the daily amount per network (leave Type empty).
 	Budget AdBudget `json:"budget"`
 	// Schedule: nil leaves it out; &AdDraftSchedule{} runs until stopped.
-	Schedule  *AdDraftSchedule `json:"schedule,omitempty"`
-	Targeting AdDraftTargeting `json:"targeting"`
-	Ads       []AdDraftAd      `json:"ads"`
+	Schedule *AdDraftSchedule `json:"schedule,omitempty"`
+	// TrackingTags puts four utm tags on the link of every new ad:
+	// utm_source (the network), utm_medium=paid, utm_campaign (the
+	// OmniSocials campaign id) and utm_content (the OmniSocials ad id). Your
+	// own utm_* on the link win, key by key. Never on boosts or ads that
+	// already run; a link that would pass the network's length limit stays
+	// untagged. Nil keeps the draft's choice (a new draft: on);
+	// omnisocials.Bool(false) switches them off.
+	TrackingTags *bool            `json:"tracking_tags,omitempty"`
+	Targeting    AdDraftTargeting `json:"targeting"`
+	// Ads are the ads of a draft with one ad set (1 to 6). Leave it empty
+	// when you send AdSets: an empty list is left out.
+	Ads []AdDraftAd `json:"ads,omitempty"`
+	// AdSets holds 1 to 20 ad sets (2026-12-10). Each becomes its own
+	// campaign on every network, with its own name, daily amount and 1 to 6
+	// ads; targeting, schedule, goal and networks are shared. Send Ads or
+	// AdSets, not both: ads in both answer 400 validation_error. On Update
+	// send every ad set again, each with the Key the draft answered: a set
+	// without a known key is new, and a set you leave out loses its
+	// campaigns that never started. A draft with 2 or more ad sets refuses
+	// the flat Ads (400 validation_error, param "ad_sets").
+	AdSets []AdDraftAdSet `json:"ad_sets,omitempty"`
+	// BatchID (Ads.Drafts.Create only; Update never sends it) is the BatchID
+	// an earlier draft of this task answered, so this draft joins its review:
+	// one page where the person checks and starts every draft of the task.
+	// Empty on the first draft: it starts a new review. Not a uuid answers
+	// 400 validation_error, not a review of this workspace 404
+	// batch_not_found, a review with 50 drafts 409 batch_full; a refused
+	// BatchID makes no draft.
+	BatchID string `json:"batch_id,omitempty"`
+}
+
+// AdDraftAdSet is one ad set of a draft (AdDraftParams.AdSets). It becomes
+// its own campaign on every network of the draft, with its own daily amount
+// and ads. Targeting, schedule, goal and networks come from the draft.
+type AdDraftAdSet struct {
+	// Key is the key the draft answered in AdDraftSet.Key. Pass it on
+	// Ads.Drafts.Update to keep this ad set and its campaigns. Empty or
+	// unknown makes a new ad set.
+	Key string `json:"key,omitempty"`
+	// Name is at most 80 characters. With 2 or more ad sets each network
+	// campaign is named "<draft name> · <set name>". Empty: "Ad set 1",
+	// "Ad set 2" and so on; a name used twice gets its number.
+	Name string `json:"name,omitempty"`
+	// BudgetAmount is this ad set's daily amount per network, in major
+	// units (10 = 10 a day). Zero: the draft's Budget.Amount. The amounts of
+	// all ad sets add up.
+	BudgetAmount float64 `json:"budget_amount,omitempty"`
+	// BudgetAmounts is this ad set's own daily amount on one network, for
+	// example {"tiktok": 20}. It wins over BudgetAmount there.
+	BudgetAmounts map[string]float64 `json:"budget_amounts,omitempty"`
+	// Ads holds 1 to 6 ads, the same shape as AdDraftParams.Ads.
+	Ads []AdDraftAd `json:"ads"`
+}
+
+// AdDraftSet is one ad set of a draft, as AdDraft.AdSets answers it.
+type AdDraftSet struct {
+	// Key goes back in AdDraftAdSet.Key on Ads.Drafts.Update to keep this ad
+	// set. A draft from before ad sets answers its GroupID here.
+	Key  string `json:"key"`
+	Name string `json:"name"`
+	// Position is the order in the draft (0 = first).
+	Position int `json:"position"`
+	// BudgetAmount is the ad set's daily amount per network (the lowest of
+	// its campaigns), in major units; nil when it has none.
+	BudgetAmount *float64 `json:"budget_amount"`
+	// BudgetAmounts lists the networks where this ad set has a higher
+	// amount (its own amount there, or the network's minimum); nil when
+	// every network has BudgetAmount.
+	BudgetAmounts map[string]float64 `json:"budget_amounts"`
+	Ads           []AdDraftAd        `json:"ads"`
+	// CampaignIDs are the campaigns of this ad set, one per network.
+	CampaignIDs []AdID `json:"campaign_ids"`
 }
 
 // AdDraftIssue is one thing that stops a network or an ad from starting.
@@ -773,7 +881,13 @@ type AdDraftAccount struct {
 type AdDraftCampaign struct {
 	ID       AdID   `json:"id"`
 	Platform string `json:"platform"`
-	Status   string `json:"status"`
+	// SetKey is the ad set of this campaign (AdDraftSet.Key); empty from an
+	// API that does not send it.
+	SetKey string `json:"set_key,omitempty"`
+	// SetName is the ad set's name; nil on a draft with one ad set that has
+	// no name.
+	SetName *string `json:"set_name,omitempty"`
+	Status  string  `json:"status"`
 	// Editable is true while the network never started: a save changes it,
 	// a launch starts it.
 	Editable           bool            `json:"editable"`
@@ -805,10 +919,24 @@ type AdDraft struct {
 	// Ads.Drafts.Launch can start it.
 	CanLaunch bool `json:"can_launch"`
 	// Budget is the daily amount per network.
-	Budget    AdBudget          `json:"budget"`
-	Schedule  AdDraftSchedule   `json:"schedule"`
-	Targeting AdDraftTargeting  `json:"targeting"`
-	Ads       []AdDraftAd       `json:"ads"`
+	Budget   AdBudget        `json:"budget"`
+	Schedule AdDraftSchedule `json:"schedule"`
+	// TrackingTags is true when every new ad gets the four utm tags on its
+	// link at the start; nil from an API that does not send it.
+	TrackingTags *bool `json:"tracking_tags"`
+	// SecondChance is set on a draft made by Ads.SecondChance: the campaign
+	// its ads come from. Nil on every other draft.
+	SecondChance *AdDraftSecondChance `json:"second_chance,omitempty"`
+	Targeting    AdDraftTargeting     `json:"targeting"`
+	// Ads are the ads of the first ad set (a draft with one ad set has only
+	// these).
+	Ads []AdDraftAd `json:"ads"`
+	// AdSets is every ad set of the draft in its order, also on a draft
+	// with one ad set. Send them back as AdDraftParams.AdSets on Update,
+	// each with its Key. Nil from an API that does not send it.
+	AdSets []AdDraftSet `json:"ad_sets,omitempty"`
+	// Campaigns has one entry per network; with ad sets, one per ad set and
+	// network.
 	Campaigns []AdDraftCampaign `json:"campaigns"`
 	// ReviewURL is the builder in the dashboard, where the person checks and
 	// starts the ad: hand it over.
@@ -822,6 +950,15 @@ type AdDraft struct {
 	// waiting_for_client; saving the draft cancels it (CancelReason
 	// "edited").
 	ClientApproval *AdClientApproval `json:"client_approval,omitempty"`
+	// BatchID is set only on the answer of Ads.Drafts.Create: the review
+	// this draft is in. Pass it as AdDraftParams.BatchID on the next drafts
+	// of the same task. Nil on a server without reviews.
+	BatchID *string `json:"batch_id,omitempty"`
+	// BatchReviewURL is set only on the answer of Ads.Drafts.Create: the
+	// page where the person checks every draft of the review (the totals a
+	// day per currency, the ad accounts with their caps) and starts them all
+	// at once. Only a person starts a review, in OmniSocials: the API cannot.
+	BatchReviewURL *string `json:"batch_review_url,omitempty"`
 }
 
 // AdClientApproval is the client's answer on an ad draft.
@@ -1192,7 +1329,12 @@ func (s *AdDraftsService) Defaults(ctx context.Context) (*ItemResponse[AdDraftDe
 // dashboard, where the person checks and starts the ad: hand it over) and
 // per network Readiness. A Budget.Currency other than the attached ad
 // account's currency answers 400 currency_mismatch with param
-// "budget.currency". Requires the ads:write scope.
+// "budget.currency". Several drafts for one task: the first answers
+// BatchID and BatchReviewURL; pass that BatchID on the next ones and hand
+// over the one review page, where the person starts them all at once (only
+// in OmniSocials). Several ad sets in one draft: set AdSets instead of Ads;
+// each set becomes its own campaign per network with its own daily amount.
+// Requires the ads:write scope.
 func (s *AdDraftsService) Create(ctx context.Context, params *AdDraftParams) (*ItemResponse[AdDraft], error) {
 	var out ItemResponse[AdDraft]
 	if err := s.client.post(ctx, "/ads/drafts", jsonBody(params), &out); err != nil {
@@ -1215,8 +1357,16 @@ func (s *AdDraftsService) Get(ctx context.Context, groupID string) (*ItemRespons
 // body. Networks that already started are left alone
 // (AdDraftCampaign.Editable). A Budget.Currency other than the attached ad
 // account's currency answers 400 currency_mismatch with param
-// "budget.currency". Requires the ads:write scope.
+// "budget.currency". BatchID is never sent here (a review is chosen at
+// create). A draft with 2 or more ad sets takes them all as AdSets, each
+// with the Key the draft answered; the flat Ads answers 400
+// validation_error there. Requires the ads:write scope.
 func (s *AdDraftsService) Update(ctx context.Context, groupID string, params *AdDraftParams) (*ItemResponse[AdDraft], error) {
+	if params != nil && params.BatchID != "" {
+		copied := *params
+		copied.BatchID = ""
+		params = &copied
+	}
 	var out ItemResponse[AdDraft]
 	if err := s.client.put(ctx, adDraftPath(groupID), jsonBody(params), &out); err != nil {
 		return nil, err

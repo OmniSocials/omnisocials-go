@@ -71,6 +71,8 @@ client, err := omnisocials.NewClient(
 
 Retries use exponential backoff (0.5s, 1s, 2s, ...) with jitter and honor the `Retry-After` header. Other 4xx responses are never retried. Every method takes a `context.Context`, so you can add deadlines and cancellation on top.
 
+**No double posts.** `Posts.Create`, `Posts.CreateAndPublish` and `Posts.Publish` send one `Idempotency-Key` per call, the same on every attempt. When the first attempt was only slow, the retry gets its answer (the call waits up to 2 minutes for it) and no second post is made. A `500` on these calls is not retried, because the post can already be saved. When such a call still returns a timeout or a 5xx, look in `Posts.List` before you call it again: a new call has a new key.
+
 ## Rate limits
 
 The API allows **100 requests per minute** per API key. When you exceed it, the SDK retries automatically (respecting `Retry-After`); if retries are exhausted it returns a `*RateLimitError` whose `RetryAfter` field holds the wait as a `time.Duration`.

@@ -137,9 +137,10 @@ type MediaIDEntry struct {
 
 // ThreadPart is one segment of a thread on X (max 280 chars, 25,000 for
 // Premium/Premium+ accounts), Bluesky (max 300 graphemes), Mastodon (max 500
-// chars by default), or Threads (max 500 chars). Each part can carry up to 4
-// media items (MediaIDs + MediaURLs combined); Threads allows up to 10 per
-// part, images and videos mixed.
+// chars by default), or Threads (max 500 chars). Media per part (MediaIDs +
+// MediaURLs combined): X up to 20 images, or 1 video or GIF; Bluesky up to 10
+// images, or 1 video; Mastodon up to 4; Threads up to 20, images and videos
+// mixed.
 type ThreadPart struct {
 	// Text is the part's text.
 	Text string `json:"text"`
@@ -1236,8 +1237,9 @@ type CommentDMAutomationInput struct {
 
 // ---- Misc shared types --------------------------------------------------------
 
-// UserTag is an Instagram photo user tag: a username positioned at relative
-// coordinates (0-1) on an image.
+// UserTag is an Instagram user tag. On a photo it sits at relative
+// coordinates (0-1). A Reel, a single video or a carousel video slide takes
+// the username only: X and Y are ignored there (send 0.5, 0.5).
 type UserTag struct {
 	Username string  `json:"username"`
 	X        float64 `json:"x"`

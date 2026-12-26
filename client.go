@@ -21,6 +21,7 @@ package omnisocials
 import (
 	"bytes"
 	"context"
+	cryptorand "crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -35,7 +36,7 @@ import (
 )
 
 // Version is the SDK version.
-const Version = "0.24.0"
+const Version = "0.24.1"
 
 const (
 	defaultBaseURL    = "https://api.omnisocials.com/v1"
@@ -45,6 +46,10 @@ const (
 
 	maxBackoff    = 30 * time.Second
 	maxRetryAfter = 60 * time.Second
+
+	// maxInProgressWait is how long a call waits, in total, for the answer
+	// of its first attempt.
+	maxInProgressWait = 2 * time.Minute
 )
 
 // Client is the OmniSocials API client. Create one with NewClient and use the
@@ -140,7 +145,9 @@ func WithTimeout(timeout time.Duration) Option {
 
 // WithMaxRetries sets how many times a failed request is retried on 429, 5xx,
 // and connection errors (default 2, i.e. up to 3 attempts total). A call that
-// can start or raise ad spend is retried on a 429 only.
+// can start or raise ad spend is retried on a 429 only. A call that creates or
+// publishes a post sends one Idempotency-Key on every attempt, so a retry
+// never posts twice.
 func WithMaxRetries(maxRetries int) Option {
 	return func(c *Client) {
 		if maxRetries < 0 {
@@ -233,7 +240,24 @@ const (
 	// spend uses it: after a 5xx or a timeout the first attempt may have
 	// gone through.
 	retryRateLimit
+	// retryIdempotent sends one Idempotency-Key on every attempt, so a retry
+	// gets the answer of the first attempt and nothing is made twice. The
+	// calls that create or publish a post use it. A 500 is not retried: the
+	// post may be saved, and the API keeps no key for an error answer.
+	retryIdempotent
 )
+
+// allows reports whether a request with this error status may be sent again.
+func (p retryPolicy) allows(status int) bool {
+	switch {
+	case status == http.StatusTooManyRequests:
+		return true
+	case status < 500 || p == retryRateLimit:
+		return false
+	default:
+		return p != retryIdempotent || status != http.StatusInternalServerError
+	}
+}
 
 func (c *Client) get(ctx context.Context, path string, query url.Values, out any) error {
 	return c.do(ctx, http.MethodGet, path, query, nil, "", out)
@@ -241,6 +265,12 @@ func (c *Client) get(ctx context.Context, path string, query url.Values, out any
 
 func (c *Client) post(ctx context.Context, path string, body, out any) error {
 	return c.doJSON(ctx, http.MethodPost, path, body, out)
+}
+
+// postOnce is post for the calls that create or publish a post: see
+// retryIdempotent.
+func (c *Client) postOnce(ctx context.Context, path string, body, out any) error {
+	return c.doJSONWith(ctx, http.MethodPost, path, body, out, retryIdempotent)
 }
 
 func (c *Client) patch(ctx context.Context, path string, body, out any) error {
@@ -308,7 +338,8 @@ func checkPath(path string) error {
 }
 
 // doWith is do with an explicit retry policy: retryRateLimit sends the
-// request again after a 429 only, never after a 5xx or a connection error.
+// request again after a 429 only, never after a 5xx or a connection error,
+// and retryIdempotent sends one Idempotency-Key on every attempt.
 func (c *Client) doWith(ctx context.Context, method, path string, query url.Values, body []byte, contentType string, out any, retry retryPolicy) error {
 	if ctx == nil {
 		ctx = context.Background()
@@ -324,15 +355,26 @@ func (c *Client) doWith(ctx context.Context, method, path string, query url.Valu
 		// A malformed base URL is not retryable.
 		return &ConnectionError{Message: fmt.Sprintf("invalid request URL %q: %v", endpoint, err), Err: err}
 	}
+	idempotencyKey := ""
+	if retry == retryIdempotent {
+		key, err := newIdempotencyKey()
+		if err != nil {
+			return fmt.Errorf("omnisocials: failed to create an idempotency key: %w", err)
+		}
+		idempotencyKey = key
+	}
 
-	for attempt := 0; ; attempt++ {
-		resp, err := c.send(ctx, method, endpoint, body, contentType)
+	attempt := 0
+	waited := time.Duration(0)
+	for {
+		resp, err := c.send(ctx, method, endpoint, body, contentType, idempotencyKey)
 		if err != nil {
 			// Network failure or per-attempt timeout: retryable, unless the
 			// caller's own context is done or the call may have started ad
 			// spend.
-			if retry == retryAll && ctx.Err() == nil && attempt < c.maxRetries {
+			if retry != retryRateLimit && ctx.Err() == nil && attempt < c.maxRetries {
 				if sleepErr := sleepContext(ctx, c.backoff(attempt, 0, false)); sleepErr == nil {
+					attempt++
 					continue
 				}
 			}
@@ -359,21 +401,62 @@ func (c *Client) doWith(ctx context.Context, method, path string, query url.Valu
 		}
 
 		retryAfter, hasRetryAfter := parseRetryAfter(resp.header.Get("Retry-After"))
-		retryable := resp.status == http.StatusTooManyRequests || (resp.status >= 500 && retry == retryAll)
-		if retryable && attempt < c.maxRetries {
+		if retry.allows(resp.status) && attempt < c.maxRetries {
 			if sleepErr := sleepContext(ctx, c.backoff(attempt, retryAfter, hasRetryAfter)); sleepErr != nil {
 				return &ConnectionError{Message: "request canceled while waiting to retry: " + sleepErr.Error(), Err: sleepErr}
 			}
+			attempt++
 			continue
 		}
 
-		return responseToError(resp, retryAfter)
+		apiErr := responseToError(resp, retryAfter)
+		if retry == retryIdempotent && isInProgress(apiErr) {
+			// The first attempt still runs: ask for its answer until it is
+			// there. Not a retry, so it does not count as one.
+			if wait := inProgressWait(retryAfter, hasRetryAfter, waited); wait > 0 {
+				if sleepErr := sleepContext(ctx, wait); sleepErr != nil {
+					return &ConnectionError{Message: "request canceled while waiting for the first attempt: " + sleepErr.Error(), Err: sleepErr}
+				}
+				waited += wait
+				continue
+			}
+		}
+		return apiErr
 	}
+}
+
+// newIdempotencyKey returns a random UUID v4.
+func newIdempotencyKey() (string, error) {
+	var b [16]byte
+	if _, err := cryptorand.Read(b[:]); err != nil {
+		return "", err
+	}
+	b[6] = b[6]&0x0f | 0x40
+	b[8] = b[8]&0x3f | 0x80
+	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:]), nil
+}
+
+// isInProgress reports whether the API says that a request with this
+// Idempotency-Key still runs.
+func isInProgress(err error) bool {
+	var apiErr *APIError
+	return errors.As(err, &apiErr) && apiErr.Code == "idempotency_in_progress"
+}
+
+// inProgressWait is the wait before the next question for the answer of the
+// first attempt: Retry-After (1 to 30 seconds, 5 without the header), 0 once
+// maxInProgressWait is used up.
+func inProgressWait(retryAfter time.Duration, hasRetryAfter bool, waited time.Duration) time.Duration {
+	wait := 5 * time.Second
+	if hasRetryAfter {
+		wait = min(max(retryAfter, time.Second), 30*time.Second)
+	}
+	return min(wait, maxInProgressWait-waited)
 }
 
 // send performs one HTTP attempt and reads the full response body while the
 // per-attempt timeout is still in effect.
-func (c *Client) send(ctx context.Context, method, endpoint string, body []byte, contentType string) (*apiResponse, error) {
+func (c *Client) send(ctx context.Context, method, endpoint string, body []byte, contentType, idempotencyKey string) (*apiResponse, error) {
 	attemptCtx := ctx
 	if c.timeout > 0 {
 		var cancel context.CancelFunc
@@ -394,6 +477,9 @@ func (c *Client) send(ctx context.Context, method, endpoint string, body []byte,
 	req.Header.Set("Accept", "application/json")
 	if contentType != "" {
 		req.Header.Set("Content-Type", contentType)
+	}
+	if idempotencyKey != "" {
+		req.Header.Set("Idempotency-Key", idempotencyKey)
 	}
 
 	res, err := c.httpClient.Do(req)

@@ -610,7 +610,7 @@ func (s *PostsService) RecentPlatform(ctx context.Context, params *RecentPlatfor
 // returns 400 "invalid_media": upload it again.
 func (s *PostsService) Create(ctx context.Context, params *PostCreateParams) (*ItemResponse[Post], error) {
 	var out ItemResponse[Post]
-	if err := s.client.post(ctx, "/posts/create", jsonBody(params), &out); err != nil {
+	if err := s.client.postOnce(ctx, "/posts/create", jsonBody(params), &out); err != nil {
 		return nil, err
 	}
 	return &out, nil
@@ -623,7 +623,7 @@ func (s *PostsService) Create(ctx context.Context, params *PostCreateParams) (*I
 // "media_processing" / 400 "invalid_media" answers.
 func (s *PostsService) CreateAndPublish(ctx context.Context, params *PostCreateParams) (*ItemResponse[Post], error) {
 	var out ItemResponse[Post]
-	if err := s.client.post(ctx, "/posts/create-and-publish", jsonBody(params), &out); err != nil {
+	if err := s.client.postOnce(ctx, "/posts/create-and-publish", jsonBody(params), &out); err != nil {
 		return nil, err
 	}
 	return &out, nil
@@ -672,7 +672,7 @@ func (s *PostsService) Delete(ctx context.Context, id string) error {
 // ApprovalWorkflowID).
 func (s *PostsService) Publish(ctx context.Context, id string) (*ItemResponse[Post], error) {
 	var out ItemResponse[Post]
-	if err := s.client.post(ctx, "/posts/"+url.PathEscape(id)+"/publish", nil, &out); err != nil {
+	if err := s.client.postOnce(ctx, "/posts/"+url.PathEscape(id)+"/publish", nil, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil

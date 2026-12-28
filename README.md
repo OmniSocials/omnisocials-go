@@ -867,6 +867,24 @@ if spots.Error == nil && len(spots.Locations) > 0 {
 }
 ```
 
+## Check an Instagram username
+
+Check a username before you tag it in `user_tags`: is it a public business or creator account, and is it the right person?
+
+```go
+res, err := client.Instagram.Lookup(ctx, "natgeo")
+if err != nil {
+	log.Fatal(err) // the lookup did not run
+}
+if res.Data.Found {
+	fmt.Println(res.Data.Account.Username)
+} else {
+	fmt.Println(*res.Data.Reason) // ask a person to check it
+}
+```
+
+"Not found" does not prove that the username is free: Instagram gives the same answer for a personal, private or age-restricted account. A lookup that could not run returns an error (`facebook_not_connected`, `facebook_page_not_linked`, `lookup_limit_reached` and others), never "not found". The workspace needs its Instagram account and a Facebook login with the Page linked to it. 100 lookups an hour per workspace.
+
 ## Pinterest product tags
 
 Tag products on a Pin so people can shop the items in the image. `client.Pinterest.ListProducts` returns the product Pins of the connected Pinterest account; pass their `PinID` values (max 24) as `product_tags` in the `Pinterest` options of the post. Only product Pins of your own account can be tagged; products of other merchants cannot. The tags are added right after the Pin is published. A product that Pinterest refuses never fails the post: the outcome is on the post as `Pinterest["product_tags_result"]` (`requested`, `tagged`, `skipped`, `error`).

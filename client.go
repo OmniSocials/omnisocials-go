@@ -36,7 +36,7 @@ import (
 )
 
 // Version is the SDK version.
-const Version = "0.24.1"
+const Version = "0.25.0"
 
 const (
 	defaultBaseURL    = "https://api.omnisocials.com/v1"
@@ -97,6 +97,8 @@ type Client struct {
 	Locations *LocationsService
 	// Audio covers /audio: Instagram Reels licensed audio search.
 	Audio *AudioService
+	// Instagram covers /instagram: look up an account by its username.
+	Instagram *InstagramService
 	// Pinterest covers /pinterest: product Pins for product tagging (list +
 	// validate).
 	Pinterest *PinterestService
@@ -209,6 +211,7 @@ func NewClient(opts ...Option) (*Client, error) {
 	c.Credits = &CreditsService{client: c}
 	c.Locations = &LocationsService{client: c}
 	c.Audio = &AudioService{client: c}
+	c.Instagram = &InstagramService{client: c}
 	c.Pinterest = &PinterestService{client: c}
 	c.Automations = &AutomationsService{client: c}
 	c.Ads = newAdsService(c)

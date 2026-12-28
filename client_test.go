@@ -928,6 +928,8 @@ func TestAllServiceMethodsExist(t *testing.T) {
 		client.Analytics.Accounts, client.Analytics.BestTimes,
 		// Locations (2)
 		client.Locations.Search, client.Locations.Validate,
+		// Instagram (1)
+		client.Instagram.Lookup,
 		// Pinterest (2)
 		client.Pinterest.ListProducts, client.Pinterest.ValidateProduct,
 		// Automations (6)

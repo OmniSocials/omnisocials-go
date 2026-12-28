@@ -249,6 +249,10 @@ type AnalyticsOverview struct {
 	// OutsidePostsIncluded reports whether posts made outside OmniSocials
 	// count. False with IncludeOutsidePosts false or a Tag filter.
 	OutsidePostsIncluded bool `json:"outside_posts_included"`
+	// Channels are the connected channels that count in the numbers.
+	Channels []string `json:"channels"`
+	// ExcludedChannels are the channels left out with ExcludeChannels.
+	ExcludedChannels []string `json:"excluded_channels"`
 }
 
 // AnalyticsOverviewResponse is the Analytics.Overview response envelope.
@@ -288,6 +292,11 @@ type AnalyticsOverviewParams struct {
 	// IncludeOutsidePosts counts posts made outside OmniSocials (nil: the
 	// API's default, true). Bool(false) leaves them out.
 	IncludeOutsidePosts *bool
+	// ExcludeChannels leaves channels out of every number, followers
+	// included, e.g. []string{"x"}. An unknown name answers 400
+	// invalid_channel, leaving out every connected channel 400
+	// no_channels_left.
+	ExcludeChannels []string
 }
 
 // AccountAnalyticsEntry is one account-level stats snapshot.
@@ -410,6 +419,9 @@ func (s *AnalyticsService) Overview(ctx context.Context, params *AnalyticsOvervi
 		}
 		if params.IncludeOutsidePosts != nil {
 			query.Set("include_outside_posts", strconv.FormatBool(*params.IncludeOutsidePosts))
+		}
+		if len(params.ExcludeChannels) > 0 {
+			query.Set("exclude_channels", strings.Join(params.ExcludeChannels, ","))
 		}
 	}
 	var out AnalyticsOverviewResponse

@@ -83,6 +83,21 @@ func TestAnalyticsOverviewTimezoneOutsidePostsAndNewFields(t *testing.T) {
 	}
 }
 
+// ExcludeChannels goes out joined with commas, and the answer names them.
+func TestAnalyticsOverviewExcludeChannels(t *testing.T) {
+	client, got := recordRequests(t, `{"data":{"channels":["instagram"],"excluded_channels":["x","linkedin_page"]}}`, http.StatusOK)
+	out, err := client.Analytics.Overview(context.Background(), &AnalyticsOverviewParams{ExcludeChannels: []string{"x", "linkedin_page"}})
+	if err != nil {
+		t.Fatalf("Analytics.Overview: %v", err)
+	}
+	if q := (*got)[0].query; q != "exclude_channels=x%2Clinkedin_page" {
+		t.Fatalf("unexpected query %q", q)
+	}
+	if len(out.Data.Channels) != 1 || len(out.Data.ExcludedChannels) != 2 {
+		t.Fatalf("unexpected channels: %+v", out.Data)
+	}
+}
+
 // An unknown timezone is a 400 invalid_timezone: a *ValidationError.
 func TestAnalyticsOverviewInvalidTimezone(t *testing.T) {
 	client, _ := recordRequests(t, `{"error":{"code":"invalid_timezone","message":"Unknown timezone."}}`, http.StatusBadRequest)
